@@ -3591,15 +3591,26 @@ void runtime_type(Value* result, Value* v) {
         default: result->s = my_strdup("unknown"); break;
     }
 }
-void runtime_range(Value* result, Value* start, Value* end) {
-    int64_t a = (start->tag == VAL_INT) ? start->i : 0;
-    int64_t b = (end->tag == VAL_INT) ? end->i : 0;
+void runtime_range(Value* result, Value* start, Value* end, int64_t step) {
+    int64_t a = (start->tag == VAL_INT || start->tag == VAL_I64 ||
+                 start->tag == VAL_I32) ? start->i : 0;
+    int64_t b = (end->tag == VAL_INT || end->tag == VAL_I64 ||
+                 end->tag == VAL_I32) ? end->i : 0;
+    if (step == 0) step = 1;
     EclList* l = list_new();
-    for (int64_t i = a; i < b; i++) {
-        Value v; v.tag = VAL_INT; v.i = i;
-        list_push_raw(l, v);
+    if (step > 0) {
+        for (int64_t i = a; i < b; i += step) {
+            Value v; v.tag = VAL_INT; v.i = i;
+            list_push_raw(l, v);
+        }
+    } else {
+        for (int64_t i = a; i > b; i += step) {
+            Value v; v.tag = VAL_INT; v.i = i;
+            list_push_raw(l, v);
+        }
     }
-    result->tag = VAL_LIST; result->ptr = l;
+    result->tag = VAL_LIST;
+    result->ptr = l;
 }
 
 // ============================================================

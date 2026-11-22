@@ -1539,19 +1539,36 @@ class AsmGenerator:
             nargs = len(args)
             if nargs == 1:
                 aoff = self.alloc_temp(args[0])
+                soff = self.alloc_temp(f"__rstart_{offd}")
                 self.emit(
-                    f"    lea rcx, [rbp{offd}]\n"
-                    f"    lea rdx, [rbp{aoff}]\n"
-                    f"    xor r8, r8\n"
-                    f"    call runtime_range")
+                    f" mov qword ptr [rbp{soff}], 0\n"     # tag = VAL_INT
+                    f" mov qword ptr [rbp{soff + 8}], 0\n"  # value = 0
+                    f" lea rcx, [rbp{offd}]\n"
+                    f" lea rdx, [rbp{soff}]\n"             # start = 指针
+                    f" lea r8, [rbp{aoff}]\n"
+                    f" mov r9, 1\n"
+                    f" call runtime_range")
+
             elif nargs == 2:
                 aoff = self.alloc_temp(args[0])
                 boff = self.alloc_temp(args[1])
                 self.emit(
-                    f"    lea rcx, [rbp{offd}]\n"
-                    f"    lea rdx, [rbp{aoff}]\n"
-                    f"    lea r8, [rbp{boff}]\n"
-                    f"    call runtime_range")
+                    f" lea rcx, [rbp{offd}]\n"
+                    f" mov rdx, qword ptr [rbp{aoff + 8}]\n"   # 裸 int64
+                    f" mov r8, qword ptr [rbp{boff + 8}]\n"
+                    f" mov r9, 1\n"
+                    f" call runtime_range")
+
+            elif nargs == 3:
+                aoff = self.alloc_temp(args[0])
+                boff = self.alloc_temp(args[1])
+                coff = self.alloc_temp(args[2])
+                self.emit(
+                    f" lea rcx, [rbp{offd}]\n"
+                    f" lea rdx, [rbp{aoff}]\n"
+                    f" lea r8, [rbp{boff}]\n"
+                    f" mov r9, qword ptr [rbp{coff + 8}]\n"
+                    f" call runtime_range")
             else:
                 self.emit(
                     f"    mov qword ptr [rbp{offd}], 4\n"

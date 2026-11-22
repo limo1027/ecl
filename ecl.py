@@ -130,7 +130,7 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
     """
     src_hash = dl.make_src_hash(content)
     src_bytes = content.encode('utf-8')
-
+    source_path_without_file = source_path.parent
     if not no_cache and cache_path.exists():
         if used_cache:
             try:
@@ -197,7 +197,7 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
         sys.exit(1)
 
     if not without_check:
-        checker = Checker()
+        checker = Checker(source_path_without_file)
         try:
             warnings = checker.check(program)
             for w in warnings:
@@ -212,7 +212,8 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
 
     compiler = Compiler(aot_mode=aot_mode)
     try:
-        ir, exception_table = compiler.compile_program(program)
+        ir, exception_table = compiler.compile_program(
+            program, source_path_without_file)
     except (CompileError, ParseError, LexerError) as e:
         print(f"编译错误: {e}", file=sys.stderr)
         sys.exit(1)

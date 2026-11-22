@@ -4,19 +4,7 @@
 #       递归、闭包）、类/OOP/继承、match、with、using、解包、
 #       异常、字符串插值、list/dict/tuple、内置函数、struct
 # ============================================================
-
-pass_count <- 0
-fail_count <- 0
-
-def check(name, cond):
-    if cond:
-        global.pass_count <- pass_count + 1
-    else:
-        global.fail_count <- fail_count + 1
-        eprint("[FAIL]", name, "\n")
-    end
-end
-
+from unittest import check, finish
 # ---------- 1. 变量与类型 ----------
 x <- 10
 y <- 3.5
@@ -301,7 +289,7 @@ check("try/except 捕获", caught == True)
 
 finally_ran <- False
 try:
-    print()
+    a <- 1
 finally:
     finally_ran <- True
 end
@@ -345,11 +333,4 @@ code code_src <- `r1 <- 1
 code_src.run()
 # 注意：动态 code() 在 AOT 下不可用，仅解释器执行
 
-# ---------- 汇总 ----------
-print("========================================")
-print("通过:", pass_count, "失败:", fail_count)
-if fail_count == 0:
-    print("ALL TESTS PASSED")
-else:
-    eprint("SOME TESTS FAILED")
-end
+finish()

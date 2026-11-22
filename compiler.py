@@ -220,12 +220,12 @@ class Compiler:
         self.code.append(('label', name))
 
     # ---------- 入口 ----------
-    def compile_program(self, program):
+    def compile_program(self, program, dir_name):
         def load_module_ast(module_name):
             """加载模块 AST，每次调用都重新读取和解析文件"""
             # 搜索模块文件
             search_paths = [pathlib.Path("."), pathlib.Path(
-                "example"), pathlib.Path("lib")]
+                "lib"), pathlib.Path(dir_name)]
             module_path = None
             for base in search_paths:
                 candidate = base / (module_name + '.ecl')

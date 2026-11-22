@@ -35,7 +35,7 @@ SCALAR_TYPES = {'int', 'i64', 'i32', 'float', 'double', 'str', 'bool',
 
 
 class Checker:
-    def __init__(self):
+    def __init__(self, source_path):
         # 每层作用域: {name: {type, annotated, is_const}}
         self.scope_stack = [{}]
         # 函数签名: name -> [ {param_types, param_names, defaults_count,
@@ -61,7 +61,7 @@ class Checker:
         self.dll_functions = {}
         # public 顶层函数（DLL 导出候选）
         self.exports = []
-
+        self.source_path = source_path
     # ---------- 作用域 ----------
 
     def push_scope(self):
@@ -240,8 +240,8 @@ class Checker:
 
     def _register_import(self, stmt):
         """把模块里的函数签名 / 类名注册进当前检查器。"""
-        search_paths = [pathlib.Path('.'), pathlib.Path('example'),
-                        pathlib.Path('lib')]
+        search_paths = [pathlib.Path('.'),
+                        pathlib.Path('lib'), pathlib.Path(self.source_path)]
         module_path = None
         for base in search_paths:
             candidate = base / (stmt.module + '.ecl')

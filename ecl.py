@@ -412,7 +412,7 @@ def make_repl_runner(args):
                 print(w, file=sys.stderr)
 
         compiler = Compiler(aot_mode=False)
-        ir, exception_table = compiler.compile_program(program)
+        ir, exception_table = compiler.compile_program(program, '.')
         ir = Optimizer().optimize(ir)
 
         vm = VM(ir, exception_table, interp.globals, interp)

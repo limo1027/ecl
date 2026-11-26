@@ -66,7 +66,7 @@ class CodeObject:
             if k not in code_globals:
                 code_globals[k] = v
         compiler = Compiler()
-        code, exception_table = compiler.compile_program(Program(stmts))
+        code, exception_table = compiler.compile_program(Program(stmts), '.')
         vm = VM(code, exception_table, code_globals,
                 self.interpreter, parent_scope=parent_scope)
         vm.run()

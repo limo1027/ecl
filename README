@@ -1,7 +1,7 @@
 ECL — Easy Control Language
 ╔════════════════════════════════════════════╗
 ║                                            ║
-║              ECL 0.1.0                     ║
+║              ECL 0.2.3                     ║
 ║        Easy Control Language               ║
 ║        简单, 兼容, 极致                     ║
 ║                                            ║
@@ -133,8 +133,14 @@ code <- """
 def add(a, b):
     return a + b
 """
-ctx <- @@py_py(code)      # 脱糖为 py_py().__exec__(code)
-result <- ctx.run(3, 5)
+@@py_py(code)             # 脱糖为 py_py().__exec__(code)，__exec__ 返回 none
+外部语言解析器也可以直接用汇编内联（AOT 编译期执行一次 __asm__）：
+class asm_hi:
+    def __asm__() -> str:
+        return "mov qword ptr [rcx], 4\nxor rax, rax"
+    end
+end
+@@asm_hi("anything")      # 编译期生成 func_asm_hi__asm__，@@ 直接 call
 架构
 ┌─────────────┐   ┌───────────┐   ┌──────────┐   ┌────────────┐
 │ token_parse │──>│ ast_parse │──>│ checker  │──>│  compiler  │

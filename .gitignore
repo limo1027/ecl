@@ -12,6 +12,7 @@ __pycache__/
 *.dll
 *.lib
 tests/.tmp/
+test/temp/
 build/
 dist/
 node_modules/

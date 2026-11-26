@@ -12,6 +12,7 @@ SCALAR_SIZE = {
     'bool': 4, 'i32': 4, 'float': 4,
     'i64': 8, 'int': 8, 'double': 8,
     'str': 8, 'cstr': 8, 'wstr': 8, 'ptr': 8,
+    'i16': 2
 }
 
 

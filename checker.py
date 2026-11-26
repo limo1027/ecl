@@ -997,15 +997,17 @@ class Checker:
         return None
 
     def check_external_exec(self, expr):
-        """@@flat_class(code)：校验目标类存在且实现了 __exec__。"""
+        """@@flat_class(code)：校验目标类存在，且实现了 __exec__ 或 __asm__。"""
         name = expr.class_name
         if name not in self.known_classes:
             raise CheckError(
                 f"@@ 目标类 '{name}' 不存在（请先 import 对应模块）",
                 line=expr.line, col=expr.col)
-        if not self._class_has_method(name, '__exec__'):
+        # __asm__：编译期内联（AOT 后端生成原生函数）；__exec__：旧语义。
+        if not self._class_has_method(name, '__asm__') \
+                and not self._class_has_method(name, '__exec__'):
             raise CheckError(
-                f"@@ 目标类 '{name}' 没有实现 __exec__ 方法",
+                f"@@ 目标类 '{name}' 没有实现 __exec__ 方法（也未实现 __asm__）",
                 line=expr.line, col=expr.col)
         for a in expr.args:
             if isinstance(a, Starred):

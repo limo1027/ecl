@@ -1,6 +1,6 @@
 ╔════════════════════════════════════════════╗
 ║                                            ║
-║                 ECL 0.1.0                  ║
+║                 ECL 0.2.3                  ║
 ║            Easy Control Language           ║
 ║              简单, 兼容, 极致               ║
 ║                                            ║
@@ -9,6 +9,10 @@
 * 变更记录
   - 2026-11-17: 新增 @@ 外部语言执行语法；
                 明确 import 扁平命名约定（模块名_成员名，无点号）。
+  - 2026-11-26: @@ 新增 __asm__ 编译期内联路由（AOT）；
+                __exec__ 契约改为返回 none（代码直接执行，副作用为输出）。
+  - 2026-12-26: 明确下标访问语义：越界抛 IndexError、缺 key 抛 KeyError、
+                不可下标抛 TypeError（解释器与 AOT 一致）。
 
 ================================================================
 一、 变量定义
@@ -39,6 +43,13 @@
   - code:    代码字符串, 可以用 run() 运行；
              也可作为 @@X(code) 的输入，交给外部语言解析器
   - struct:  结构体 (仅 dll_import 签名使用)
+
+* 下标访问 (list / dict / tuple / str 一致)
+  - list[i] / tuple[i] / str[i] / buffer[i] 越界 → IndexError
+  - dict[k] 缺 key → KeyError（消息里带那个 key）
+  - 对不可下标的对象取下标 / 下标赋值 → TypeError
+  - 下标可以是 int / i64 / i32 / bool；负下标从末尾数
+  - 下标赋值 l[i] <- v 越界同样是 IndexError
 
 * 特殊类型
   - str:     字符串, 长度任意
@@ -281,22 +292,23 @@ square(5)               # 直接使用，不加前缀
 
 * 脱糖规则
   @@py_py(code)  →  py_py().__exec__(code)
+  （目标类实现了 __asm__ 时例外，改为编译期内联，见下文）
 
 * 语义
   - @@ 后面跟一个已加载的扁平类名（如 py_py）。
   - 该名称按「模块名_类名」约定，语义上等价于 Python 的 py.py。
-  - 该类必须实现 __exec__(str code) 方法。
+  - 该类必须实现 __exec__(str code) 方法，或实现 __asm__（编译期内联）。
   - 编译器只做语法糖转换，不解析外部语言语法。
-  - 脱糖后是普通的类实例化 + 方法调用，走现有 IR。
+  - 目标类没有 __asm__ 时，脱糖后是普通的类实例化 + 方法调用，走现有 IR。
 
 * 前置条件
   - 必须先 import 对应模块（如 import py 加载 lib/py.ecl）。
-  - 目标类必须实现 __exec__，否则检查器报错。
+  - 目标类必须实现 __exec__ 或 __asm__，否则检查器报错。
   - 没有 import 就使用 @@X，检查器报错。
 
 * 返回值
-  - __exec__ 返回一个上下文对象（如 PyContext）。
-  - 该对象提供 .run(...) 方法，用于传入参数并执行外部代码。
+  - __exec__ 返回 none：代码直接执行，副作用为输出。
+  - @@X(...) 没有可用的返回值，不需要（也不要）再对结果二次调用。
 
 * 示例
   import py
@@ -304,18 +316,54 @@ square(5)               # 直接使用，不加前缀
   def add(a, b):
       return a + b
   """
-  ctx <- @@py_py(code)      # 脱糖为 py_py().__exec__(code)
-  result <- ctx.run(3, 5)   # 调用上下文对象的 run 方法
+  @@py_py(code)            # 脱糖为 py_py().__exec__(code)
+
+* __asm__ 编译期内联
+  - 类方法 __asm__ 若存在，编译期用解释器执行一次，
+    返回的 str 原样嵌入为 func_<类名>__asm__ PROC。
+  - __asm__ 无实例参数，返回值只依赖编译期可用的常量。
+  - __asm__ 在编译期执行一次，其副作用（print 等）在编译时体现。
+  - @@X(args...) 编译期路由：X 有 __asm__ → 直接 call（按 EclFunc ABI）；
+    否则脱糖为 X().__exec__(args...)（旧语义）。
+  - shadow space / 栈帧由 asm 手写者自行负责。
+  - 只有 AOT 编译（--target asm/exe/dll）会内联 __asm__；解释执行时若目标类
+    同时实现了 __exec__，回退到旧脱糖语义，否则报「只有 AOT 编译支持」的编译错误。
+  - 建议同时实现 __exec__ 和 __asm__：同一个 @@ 调用点解释执行走 __exec__、
+    AOT 走 __asm__，两边行为一致（双模式类）。
+  - 继承了 __asm__ 的子类不算「有 __asm__」（内联函数按类名生成）。
+
+* func_<类名>__asm__ 的调用约定（EclFunc ABI）
+  rcx = 结果 Value 指针（16 字节 tag+val），asm 须写入返回值
+  rdx = 参数数组（每参数 16 字节 Value），args[0] = @@ 的第一个实参
+  r8  = 参数个数
+  可调用全部 runtime_* EXTERN（后端已统一声明）
+  str 参数：args[i]+8 为 UTF-8 指针，tag = 2
+  返回 none：tag = 4, val = 0
+
+* 示例（__asm__）
+  class bf_bf:
+      def __exec__(str code) -> none:     # 解释执行走这里（可选但推荐）
+          return none
+      end
+
+      def __asm__() -> str:               # AOT 编译期走这里
+          return "mov qword ptr [rcx], 4\nxor rax, rax"
+      end
+  end
+
+  @@bf_bf("anything")       # 编译期生成 func_bf_bf__asm__ 并直接 call
 
 * 扩展性
   - @@lua_lua(code)、@@js_js(code) 遵循同一规则。
-  - 任何模块只要提供实现了 __exec__ 的类，即可被 @@ 调用。
-  - 无需 C ABI、DLL 或编译器特殊处理。
+  - 任何模块只要提供实现了 __exec__（或 __asm__）的类，即可被 @@ 调用。
+  - 旧的 __exec__ 路径无需 C ABI、DLL 或编译器特殊处理；
+    __asm__ 是唯一的编译期特例，要求 AOT 编译。
 
 * 与 dll_import 的区别
   - dll_import 调用原生 DLL，走 C ABI。
   - @@ 调用 ECL 写的解释器/解析器，纯 ECL 对象和方法。
-  - 两者可以共存。
+  - __asm__ 生成的是本模块内的原生函数，既不是 DLL 调用也不是 ECL 调用。
+  - 三者可以共存。
 
 ================================================================
 十一、 match-case
@@ -713,8 +761,10 @@ python main.py compile test.ecl --target dll    # 生成 .dll
     两者可以同时使用：ECL 编译成 DLL 后，内部仍可 dll_import 其他 DLL。
 14. @@ 是纯语法糖:
     - @@X(code) 脱糖为 X().__exec__(code)，X 是扁平类名。
-    - 不涉及点号访问、模块对象或特殊 IR 指令。
+    - 例外：X 实现了 __asm__ 时改为编译期内联（AOT），不实例化 X。
+    - 不涉及点号访问、模块对象或特殊 IR 指令（__asm__ 只用 asm_call
+      把实参打包后 call 生成的原生函数）。
     - 命名约定「模块名_类名」是文档建议，编译器只检查
-      「类存在且实现 __exec__」。
+      「类存在且实现 __exec__ 或 __asm__」。
     - import 扁平命名约定与 @@ 一致：模块成员以「模块名_成员名」暴露，
       不使用点号访问。

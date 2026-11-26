@@ -14,7 +14,6 @@ typedef uint16_t wchar_t;
 #define STD_OUTPUT_HANDLE ((DWORD)-11)
 #define STD_INPUT_HANDLE  ((DWORD)-10)
 #define CP_UTF8  65001
-#define CP_GBK   936
 
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) BOOL __stdcall ReadFile(HANDLE hFile, void* lpBuffer, DWORD nNumberOfBytesToRead, DWORD* lpNumberOfBytesRead, void* lpOverlapped);
@@ -93,6 +92,38 @@ static int64_t my_strlen(const char* s) {
     int64_t n = 0;
     while (*s++) n++;
     return n;
+}
+// UTF-8 一个码点占用的字节数（按首字节判断，非法字节按 1 处理）
+static int utf8_seq_len(const char* s) {
+    unsigned char c = (unsigned char)*s;
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return 2;
+    if ((c & 0xF0) == 0xE0) return 3;
+    if ((c & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+// 码点个数（len(str) / 下标 / 迭代都用它，和解释器的 str 语义一致）
+static int64_t utf8_len(const char* s) {
+    int64_t n = 0;
+    for (const char* p = s; *p; p += utf8_seq_len(p)) n++;
+    return n;
+}
+// 第 index 个码点的起始指针；index == 码点个数时返回结尾的 '\0'，越界返回 0
+static const char* utf8_at(const char* s, int64_t index) {
+    const char* p = s;
+    for (int64_t i = 0; i <= index; i++) {
+        if (i == index) return p;
+        if (!*p) return 0;
+        p += utf8_seq_len(p);
+    }
+    return 0;
+}
+static char* utf8_substr(const char* s, int len) {
+    char* p = (char*)no_crt_alloc(len + 1);
+    if (!p) return 0;
+    for (int i = 0; i < len; i++) p[i] = s[i];
+    p[len] = 0;
+    return p;
 }
 static char* my_strdup(const char* s) {
     int64_t len = my_strlen(s);
@@ -600,7 +631,7 @@ typedef struct EclSig {
     int64_t varargs_index;
     int64_t kwargs_index;
 } EclSig;
-typedef struct EclMethod { char* name; void* code; int nparams; EclSig* sig; struct EclMethod* next; } EclMethod;
+typedef struct EclMethod { char* name; void* code; int nparams; EclSig* sig; Value* defaults; struct EclMethod* next; } EclMethod;
 typedef struct EclClass { char* name; EclMethod* methods; struct EclClass** bases; int base_count; } EclClass;
 typedef struct EclAttr { char* name; Value value; struct EclAttr* next; } EclAttr;
 typedef struct EclInstance { int64_t shared; EclClass* cls; EclAttr* attrs; } EclInstance;
@@ -623,6 +654,7 @@ static int64_t dll_to_int(Value* v);
 static double dll_to_double(Value* v);
 static char* dll_utf16_to_utf8(const wchar_t* w);
 static wchar_t* dll_utf8_to_utf16(const char* s);
+
 void runtime_shutdown(void);
 
 // ============================================================
@@ -753,6 +785,17 @@ static void list_push_raw(EclList* l, Value v) {
     list_reserve(l, l->len + 1);
     l->items[l->len++] = v;
     value_share(&v);
+}
+// 把 str 按 UTF-8 码点拆成单字符 str 追加到 list（len/下标/迭代一致）
+static void push_str_chars(EclList* l, const char* s) {
+    const char* p = s;
+    while (*p) {
+        int len = utf8_seq_len(p);
+        Value item; item.tag = VAL_STR;
+        item.s = utf8_substr(p, len);
+        list_push_raw(l, item);
+        p += len;
+    }
 }
 
 // ============================================================
@@ -1039,10 +1082,39 @@ static void print_value_inner(Value* v, int quote_str) {
             }
             write_str(buf, n); break;
         case VAL_STR:
-            if (quote_str) write_str("'", 1);
-            write_utf8_as_gbk(v->s, my_strlen(v->s));
-            if (quote_str) write_str("'", 1);
-            break;
+        if (quote_str) {
+            write_str("'", 1);
+            {
+                const char* s = v->s;
+                const char* run = s;   /* 当前未转义段的起点 */
+                while (*s) {
+                    if (*s == '\\' || *s == '\'' || *s == '\"' ||
+                        *s == '\n'  || *s == '\t') {
+                        if (s > run)
+                            write_str(run, (int64_t)(s - run));  /* 普通字符整块写，UTF-8 序列完整 */
+                        switch (*s) {
+                            case '\\': write_str("\\\\", 2); break;
+                            case '\'': write_str("\\'", 2); break;
+                            case '\"': write_str("\\\"", 2); break;
+                            case '\n': write_str("\\n", 2);  break;
+                            case '\t': write_str("\\t", 2);  break;
+                        }
+                        s++;
+                        run = s;
+                    } else {
+                        s++;   /* 多字节 UTF-8 的后续字节 0x80+ 永远落进这里，随整块输出 */
+                    }
+                }
+                if (s > run)
+                    write_str(run, (int64_t)(s - run));
+            }
+            write_str("'", 1);
+        } else {
+            write_str(v->s, my_strlen(v->s));
+        }
+        break;
+
+
         case VAL_BUFFER: {
             char b[40]; int k = itoa10(((EclBuffer*)v->ptr)->size, b);
             write_str("<buffer ", 8); write_str(b, k); write_str(">", 1); break;
@@ -1427,6 +1499,43 @@ void runtime_sub(Value* result, Value* a, Value* b) {
     result->i = 0;
 }
 
+// list/str 的重复（[0] * n、s * n），与解释器的 Python 语义一致
+#define MAX_REPEAT_BYTES ((int64_t)1 << 30)   // 1 GiB 硬上限，避免溢出/失控分配
+static void mul_repeat_list(Value* result, EclList* src, int64_t times) {
+    EclList* l = list_new();
+    if (times > 0 && src->len > 0) {
+        if (times > MAX_REPEAT_BYTES / (src->len * (int64_t)sizeof(Value))) {
+            runtime_raise_error("RuntimeError: list 重复后过大");
+            result->tag = VAL_LIST;
+            result->ptr = l;
+            return;
+        }
+        list_reserve(l, src->len * times);
+        for (int64_t t = 0; t < times; t++)
+            for (int64_t i = 0; i < src->len; i++)
+                list_push_raw(l, src->items[i]);
+    }
+    result->tag = VAL_LIST;
+    result->ptr = l;
+}
+static void mul_repeat_str(Value* result, const char* s, int64_t times) {
+    int64_t n = my_strlen(s);
+    if (times < 0) times = 0;
+    if (n > 0 && times > MAX_REPEAT_BYTES / n) {
+        runtime_raise_error("RuntimeError: str 重复后过大");
+        result->tag = VAL_STR;
+        result->s = my_strdup("");
+        return;
+    }
+    char* p = (char*)no_crt_alloc(n * times + 1);
+    int64_t k = 0;
+    for (int64_t t = 0; p && t < times; t++)
+        for (int64_t i = 0; i < n; i++) p[k++] = s[i];
+    if (p) p[k] = 0; else p = my_strdup("");
+    result->tag = VAL_STR;
+    result->s = p;
+}
+
 void runtime_mul(Value* result, Value* a, Value* b) {
     a = deref_ptr(a);
     b = deref_ptr(b);
@@ -1438,6 +1547,23 @@ void runtime_mul(Value* result, Value* a, Value* b) {
     NORMALIZE_VALUE(&bv);
     a = &av;
     b = &bv;
+    // list * int / str * int（两侧都允许），和解释器一致
+    if (a->tag == VAL_LIST && b->tag == VAL_INT) {
+        mul_repeat_list(result, (EclList*)a->ptr, b->i);
+        return;
+    }
+    if (b->tag == VAL_LIST && a->tag == VAL_INT) {
+        mul_repeat_list(result, (EclList*)b->ptr, a->i);
+        return;
+    }
+    if (a->tag == VAL_STR && b->tag == VAL_INT) {
+        mul_repeat_str(result, a->s, b->i);
+        return;
+    }
+    if (b->tag == VAL_STR && a->tag == VAL_INT) {
+        mul_repeat_str(result, b->s, a->i);
+        return;
+    }
     if (a->tag == VAL_FLOAT || b->tag == VAL_FLOAT) {
         result->tag = dbl ? VAL_DOUBLE : VAL_FLOAT;
         result->f = val_double(a) * val_double(b);
@@ -1946,12 +2072,7 @@ static void builtin_list(Value* result, Value* v) {
         EclList* src = (EclList*)v->ptr;
         for (int64_t i = 0; i < src->len; i++) list_push_raw(l, src->items[i]);
     } else if (v->tag == VAL_STR) {
-        int64_t n = my_strlen(v->s);
-        for (int64_t i = 0; i < n; i++) {
-            char* ch = (char*)no_crt_alloc(2); ch[0] = v->s[i]; ch[1] = 0;
-            Value item; item.tag = VAL_STR; item.s = ch;
-            list_push_raw(l, item);
-        }
+        push_str_chars(l, v->s);
     } else if (v->tag == VAL_DICT) {
         EclDict* d = (EclDict*)v->ptr;
         for (EclDictEntry* e = d->head; e; e = e->order_next)
@@ -2041,6 +2162,23 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         runtime_raise_error("TypeError: 无法转换为 dict"); return;
     }
     if (my_strcmp(name, "slice") == 0 && argc >= 3) {
+        // str 切片按 UTF-8 码点，返回 str（与解释器一致）
+        if (args[0]->tag == VAL_STR) {
+            int64_t n = utf8_len(args[0]->s);
+            int64_t start = args[1]->tag == VAL_INT ? args[1]->i : 0;
+            int64_t end = args[2]->tag == VAL_INT ? args[2]->i : n;
+            if (start < 0) start += n;
+            if (end < 0) end += n;
+            if (start < 0) start = 0;
+            if (end > n) end = n;
+            if (end < start) end = start;
+            const char* p0 = utf8_at(args[0]->s, start);
+            const char* p1 = utf8_at(args[0]->s, end);
+            int64_t bytes = (p0 && p1) ? (int64_t)(p1 - p0) : 0;
+            result->tag = VAL_STR;
+            result->s = utf8_substr(p0 ? p0 : "", (int)bytes);
+            return;
+        }
         builtin_list(result, args[0]);
         EclList* l = (EclList*)result->ptr;
         int64_t start = args[1]->tag == VAL_INT ? args[1]->i : 0;
@@ -2519,7 +2657,7 @@ static EclFunction* choose_overload(EclFunction* fn, Value** args, int argc) {
 
 static void invoke_method(Value* out, EclMethod* m, EclInstance* self,
                           Value** args, int argc, Value* kwd) {
-    call_bound(out, m->code, m->sig, 0, self, args, argc, kwd);
+    call_bound(out, m->code, m->sig, m->defaults, self, args, argc, kwd);
 }
 
 static void builtin_list_append(Value* result, Value** args, int argc) {
@@ -2627,13 +2765,31 @@ void runtime_new_class(EclClass** out, const char* name) {
 void runtime_class_add_method(EclClass* cls, const char* name, void* code, int64_t nparams) {
     EclMethod* m = (EclMethod*)no_crt_alloc(sizeof(EclMethod));
     m->name = my_strdup(name); m->code = code; m->nparams = (int)nparams;
-    m->sig = 0; m->next = cls->methods; cls->methods = m;
+    m->sig = 0; m->defaults = 0; m->next = cls->methods; cls->methods = m;
+}
+// defaults: 与 sig->count 等长的 Value 数组（tag == -1 表示该位置没有默认值），
+// NULL 表示该方法没有默认参数。类方法注册后栈帧就失效了，所以按值拷贝一份。
+// 用独立的入口（而不是加第 5 个参数）是为了不改变既有 4 参数调用约定。
+void runtime_class_method_defaults(EclClass* cls, const char* name,
+                                   Value* defaults) {
+    if (!cls || !name || !defaults) return;
+    EclMethod* m = 0;
+    for (EclMethod* p = cls->methods; p; p = p->next) {
+        if (my_strcmp(p->name, name) == 0) { m = p; break; }   // 最新注册的优先
+    }
+    if (!m || !m->sig || m->sig->count <= 0) return;
+    int n = (int)m->sig->count;
+    m->defaults = (Value*)no_crt_alloc(n * sizeof(Value));
+    for (int i = 0; i < n; i++) {
+        m->defaults[i] = defaults[i];
+        value_share(&m->defaults[i]);
+    }
 }
 void runtime_class_add_method_ex(EclClass* cls, const char* name, void* code, EclSig* sig) {
     EclMethod* m = (EclMethod*)no_crt_alloc(sizeof(EclMethod));
     m->name = my_strdup(name); m->code = code;
     m->nparams = sig ? (int)sig->count : 0;
-    m->sig = sig; m->next = cls->methods; cls->methods = m;
+    m->sig = sig; m->defaults = 0; m->next = cls->methods; cls->methods = m;
 }
 
 // ============================================================
@@ -3183,32 +3339,66 @@ void runtime_dict_set(Value* dict_val, Value* key, Value* val) {
     if (dict_val->tag != VAL_DICT) return;
     dict_put_raw((EclDict*)dict_val->ptr, *key, *val);
 }
+// 下标值：int / i64 / i32 / bool 都当整数用（与 NORMALIZE_VALUE 一致）
+static int value_as_index(Value* v, int64_t* out) {
+    if (v->tag == VAL_INT || v->tag == VAL_I64 ||
+        v->tag == VAL_I32 || v->tag == VAL_BOOL) {
+        *out = (int64_t)v->i;
+        return 1;
+    }
+    return 0;
+}
+
+// KeyError 的消息要和解释器一样带上 key（str 加引号），例如 KeyError: 'missing'
+static void raise_key_error(Value* key) {
+    char* k = value_to_cstr(key);
+    int64_t n = my_strlen(k);
+    int quoted = (key->tag == VAL_STR);
+    char* msg = (char*)no_crt_alloc(n + 32);
+    my_strcpy(msg, "KeyError: ");
+    if (quoted) my_strcpy(msg + 10, "'");
+    my_strcpy(msg + 10 + (quoted ? 1 : 0), k);
+    my_strcpy(msg + 10 + (quoted ? 1 : 0) + n, quoted ? "'" : "");
+    runtime_raise_error(msg);
+}
+
 void runtime_get_item(Value* out, Value* obj, Value* idx) {
     obj = deref_ptr(obj);
     idx = deref_ptr(idx);
 
-    if (obj->tag == VAL_BUFFER && idx->tag == VAL_INT) {
+    int64_t i = 0;
+    int is_index = value_as_index(idx, &i);
+
+    if (obj->tag == VAL_BUFFER && is_index) {
         EclBuffer* b = (EclBuffer*)obj->ptr;
-        int64_t i = idx->i;
         if (i < 0) i += b->size;
         if (i < 0 || i >= b->size) {
-            out->tag = VAL_NONE;
-            out->i = 0;
-            return;
+            runtime_raise_error("IndexError: buffer index out of range");
         }
         out->tag = VAL_INT;
         out->i = b->data[i];
         return;
     }
 
-    if ((obj->tag == VAL_LIST || obj->tag == VAL_TUPLE) && idx->tag == VAL_INT) {
+    if (obj->tag == VAL_STR && is_index) {
+        int64_t n = utf8_len(obj->s);
+        if (i < 0) i += n;
+        if (i < 0 || i >= n) {
+            runtime_raise_error("IndexError: string index out of range");
+        }
+        const char* p = utf8_at(obj->s, i);
+        out->tag = VAL_STR;
+        out->s = utf8_substr(p, utf8_seq_len(p));
+        return;
+    }
+
+    if ((obj->tag == VAL_LIST || obj->tag == VAL_TUPLE) && is_index) {
         EclList* l = (EclList*)obj->ptr;
-        int64_t i = idx->i;
         if (i < 0) i += l->len;
         if (i < 0 || i >= l->len) {
-            out->tag = VAL_NONE;
-            out->i = 0;
-            return;
+            runtime_raise_error(obj->tag == VAL_LIST
+                                ? "IndexError: list index out of range"
+                                : "IndexError: tuple index out of range");
         }
         *out = l->items[i];
         value_share(out);
@@ -3223,11 +3413,13 @@ void runtime_get_item(Value* out, Value* obj, Value* idx) {
             value_share(out);
             return;
         }
-        out->tag = VAL_NONE;
+        raise_key_error(idx);
+        out->tag = VAL_NONE;   // raise 正常不会返回，这里只是兜底
         out->i = 0;
         return;
     }
 
+    runtime_raise_error("TypeError: 对象不支持下标访问");
     out->tag = VAL_NONE;
     out->i = 0;
 }
@@ -3236,20 +3428,25 @@ void runtime_set_item(Value* obj, Value* idx, Value* val) {
     idx = deref_ptr(idx);
     val = deref_ptr(val);
 
-    if (obj->tag == VAL_BUFFER && idx->tag == VAL_INT) {
+    int64_t i = 0;
+    int is_index = value_as_index(idx, &i);
+
+    if (obj->tag == VAL_BUFFER && is_index) {
         EclBuffer* b = (EclBuffer*)obj->ptr;
-        int64_t i = idx->i;
         if (i < 0) i += b->size;
-        if (i < 0 || i >= b->size) return;
+        if (i < 0 || i >= b->size) {
+            runtime_raise_error("IndexError: buffer assignment index out of range");
+        }
         b->data[i] = (unsigned char)(dll_to_int(val) & 0xFF);
         return;
     }
 
-    if (obj->tag == VAL_LIST && idx->tag == VAL_INT) {
+    if (obj->tag == VAL_LIST && is_index) {
         EclList* l = (EclList*)obj->ptr;
-        int64_t i = idx->i;
         if (i < 0) i += l->len;
-        if (i < 0 || i >= l->len) return;
+        if (i < 0 || i >= l->len) {
+            runtime_raise_error("IndexError: list assignment index out of range");
+        }
         value_release(&l->items[i]);
         l->items[i] = *val;
         value_share(val);
@@ -3258,7 +3455,10 @@ void runtime_set_item(Value* obj, Value* idx, Value* val) {
 
     if (obj->tag == VAL_DICT) {
         dict_put_raw((EclDict*)obj->ptr, *idx, *val);
+        return;
     }
+
+    runtime_raise_error("TypeError: 对象不支持下标赋值");
 }
 
 
@@ -3286,10 +3486,25 @@ static int format_value(Value* v, char* out, int cap, int quote_str) {
               for (int i = 0; i < k; i++) PUT(b[i]); }
             break;
         case VAL_STR:
-            if (quote_str) PUT('\'');
-            { const char* s = v->s; while (*s) PUT(*s++); }
-            if (quote_str) PUT('\'');
+            if (quote_str) {
+                PUT('\'');
+                for (const char* s = v->s; *s; s++) {
+                    switch (*s) {
+                    case '\\': PUTS("\\\\"); break;
+                    case '\'': PUTS("\\'");  break;
+                    case '\"': PUTS("\\\""); break;
+                    case '\n': PUTS("\\n");  break;
+                    case '\t': PUTS("\\t");  break;
+                    default:   PUT(*s);      break;
+                    }
+                }
+                PUT('\'');
+            } else {
+                /* 顶层：保持现状，裸输出（print "it's" 不该看到引号） */
+                PUTS(v->s);
+            }
             break;
+
         case VAL_NULL: PUTS("null"); break;
         case VAL_NONE: PUTS("none"); break;
         case VAL_UNKNOWN: PUTS("unknown"); break;
@@ -3327,7 +3542,7 @@ static int format_value(Value* v, char* out, int cap, int quote_str) {
             EclMethod* m = find_method(inst->cls, "__str__");
             if (m) {
                 Value r; Value selfv; selfv.tag = VAL_INSTANCE; selfv.ptr = inst;
-                call_bound(&r, m->code, m->sig, 0, inst, 0, 0, 0);
+                call_bound(&r, m->code, m->sig, m->defaults, inst, 0, 0, 0);
                 n += format_value(&r, out + n, cap - n, 0);
                 value_release(&r);
             } else {
@@ -3538,7 +3753,7 @@ void runtime_len(Value* result, Value* v) {
     v = deref_ptr(v);
     result->tag = VAL_INT;
     if (v->tag == VAL_STR) {
-        result->i = my_strlen(v->s);
+        result->i = utf8_len(v->s);
     }
     else if (v->tag == VAL_LIST || v->tag == VAL_TUPLE) {
         result->i = ((EclList*)v->ptr)->len;
@@ -3687,13 +3902,7 @@ void runtime_iter_list(Value* out, Value* v) {
         EclList* src = (EclList*)v->ptr;
         for (int64_t i = 0; i < src->len; i++) list_push_raw(l, src->items[i]);
     } else if (v->tag == VAL_STR) {
-        int64_t n = my_strlen(v->s);
-        for (int64_t i = 0; i < n; i++) {
-            char* ch = (char*)no_crt_alloc(2);
-            ch[0] = v->s[i]; ch[1] = 0;
-            Value item; item.tag = VAL_STR; item.s = ch;
-            list_push_raw(l, item);
-        }
+        push_str_chars(l, v->s);
     } else if (v->tag == VAL_DICT) {
         EclDict* d = (EclDict*)v->ptr;
         for (EclDictEntry* e = d->head; e; e = e->order_next)

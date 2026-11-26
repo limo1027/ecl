@@ -60,6 +60,8 @@ class Compiler:
             self.known_classes = parent.known_classes
             self.known_structs = parent.known_structs
             self.struct_layouts = parent.struct_layouts
+            self.classes_with_asm = parent.classes_with_asm
+            self.class_info = parent.class_info
         else:
             self.aot_mode = aot_mode
             self.var_types = {}
@@ -68,6 +70,8 @@ class Compiler:
             self.known_classes = set()
             self.known_structs = {}
             self.struct_layouts = {}
+            self.classes_with_asm = set()
+            self.class_info = {}
             self.fallthrough = False
         self.code = []
         self.exception_table = []
@@ -325,6 +329,20 @@ class Compiler:
                 new_body.append(stmt)
 
         program.body = new_body
+
+        # ---------- 收集带 __asm__ 的类（@@ 编译期内联路由用） ----------
+        # 必须先于 compile_block：类可能写在 @@ 之后，而路由只认类自身的
+        # __asm__ 方法（继承来的不算，和 asm.py 的 func_<类名>__asm__ 一致）。
+        # class_info 另外记下基类链，解释执行时可以回退到继承来的 __exec__。
+        self.class_info = {}
+        for stmt in program.body:
+            if isinstance(stmt, ClassDefStmt):
+                self.class_info[stmt.name] = (
+                    list(stmt.bases),
+                    {s.name for s in stmt.body if isinstance(s, FuncDefStmt)})
+        self.classes_with_asm = {name for name, (_, methods)
+                                 in self.class_info.items()
+                                 if '__asm__' in methods}
 
         # ---------- 收集 struct 布局 ----------
         for stmt in program.body:
@@ -1522,9 +1540,56 @@ class Compiler:
         self.emit_label(end_label)
         return t
 
+    def _class_has_method(self, name, method, seen=None):
+        """类（含基类链）是否声明了某个方法，只看 __asm__ 路由用的类表。"""
+        if seen is None:
+            seen = set()
+        if name in seen:
+            return False
+        seen.add(name)
+        bases, methods = self.class_info.get(name, ([], set()))
+        if method in methods:
+            return True
+        return any(self._class_has_method(base, method, seen)
+                   for base in bases)
+
+    def compile_external_asm(self, expr):
+        """@@X(args...) 且 X 实现 __asm__：编译期路由到 func_X__asm__。
+
+        __asm__ 已经在 AOT 编译期由解释器执行过一次（asm.py），
+        这里不再实例化目标类，只把实参按 Value 打包交给它：
+        IR 是 ('asm_call', dest, 类名, [实参临时变量])。
+
+        解释执行（非 AOT）没有原生的可 call 目标：目标类同时实现了
+        __exec__ 时回退到旧脱糖语义，否则报错。
+        """
+        name = expr.class_name
+        if not self.aot_mode:
+            if self._class_has_method(name, '__exec__'):
+                return self.compile_expr(expr.desugar())
+            raise CompileError(
+                f"@@{name}(...) 的 __asm__ 是编译期内联，只有 AOT 编译"
+                "（--target asm/exe/dll）支持；解释执行请同时实现 __exec__",
+                expr)
+        if expr.kwargs:
+            raise CompileError(
+                f"@@{name}(...) 的 __asm__ 内联不支持关键字参数", expr)
+        args = []
+        for a in expr.args:
+            if isinstance(a, Starred):
+                raise CompileError(
+                    f"@@{name}(...) 的 __asm__ 内联不支持 * / ** 解包", expr)
+            args.append(self.compile_expr(a))
+        t = self.new_temp('none')
+        self.emit('asm_call', t, name, args)
+        return t
+
     def compile_expr(self, expr):
-        # @@X(code) -> X().__exec__(code)：纯语法糖，走普通 IR
+        # @@X(code)：X 有 __asm__ → 编译期内联（asm_call）；否则脱糖为
+        # X().__exec__(code)（旧语义，纯语法糖）。
         if isinstance(expr, ExternalExec):
+            if expr.class_name in self.classes_with_asm:
+                return self.compile_external_asm(expr)
             return self.compile_expr(expr.desugar())
 
         if isinstance(expr, Literal):

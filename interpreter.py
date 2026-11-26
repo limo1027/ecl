@@ -1087,6 +1087,25 @@ class Interpreter:
             pass
         return None
 
+    def run_ops(self, code, exception_table=None, scope=None):
+        """执行一段独立 IR 代码块，返回它的 return 值（无 return 时为 None）。
+
+        最小公开入口：只做「给定 IR 代码块 + 空环境跑一次并拿返回值」，
+        不参与 ecl.py 的编译主流程。AOT 后端用它做编译期求值，
+        例如类方法 __asm__ 的内联文本生成（见 asm.py eval_asm_method）。
+
+        - scope 为空时看不到任何局部变量，只能访问内置函数与解释器全局；
+          __asm__ 因此只能依赖编译期可用的常量。
+        - 方法体 IR 里的局部变量走 'store' / 'var'，写进本次临时 scope。
+        """
+        run_scope = dict(scope) if scope else {}
+        vm = VM(code, exception_table or [], run_scope, self)
+        try:
+            vm.run()
+        except ReturnSignal as r:
+            return r.value
+        return None
+
     # ============================================================
     # REPL 钩子 (ecl_repl.py 使用)
     # ============================================================

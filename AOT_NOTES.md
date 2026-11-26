@@ -42,18 +42,47 @@ python ecl.py run example/fs_usage.ecl
 ## 测试
 
 ```powershell
-python tests/run_tests.py
+cd test
+python test_all.py        # 把 test1..test12 各跑一遍：AOT 与解释器逐行比对
 ```
 
-- `tests/test_*.py`：文档逐节覆盖（变量、类型、控制流、函数、OOP/魔法方法、
-  match、with、using、解包、异常、内置函数、import、缓存）。
-- `tests/ecl/*.ecl` + `.expected`：端到端脚本；`test_aot.py` 会把同一脚本
-  分别用解释器和 AOT 原生 EXE 跑一遍，逐字节比对 stdout。
-- `tests/test_dll.py`：需要 MSVC。会现场编译 `tests/native/testdll.c`，覆盖
-  `struct` / `i32` / `dll_import` 的 `ptr` / `in` / `out` 参数，以及
-  `--target dll` 的 C ABI 导出；找不到 MSVC 时跳过。
-- 只要 `uasm64.exe`、`lld-link.exe` 和 `clang-cl.exe`（或已有 `runtime.obj`）存在，
-  AOT 测试就会运行；没有这些工具时自动跳过。
+`test_all.py` 对每个 `testN.ecl`：`compile --remove-output -o temp/testN.exe` →
+跑 exe 取 stdout → `ecl.py run` 同一份源码取 stdout → 两份输出逐行比对
+（统一 CRLF/LF：解释器走 Python 文本流是 CRLF，AOT 直接写 LF）。
+`test11` / `test12` 是**预期编译失败**的负例，脚本改为断言编译失败 +
+报错信息里含约定文本。exe 和两份 stdout 都落在 `test/temp/`。
+
+`test/ecl` 脚本全部基于 `test/unittest.ecl` 的 `check(name, cond)` / `finish()`，
+输出统一是 `[PASS] …` + `通过: N 失败: 0` + `ALL TESTS PASSED`：
+
+| 文件 | 内容 | 项数 |
+| --- | --- | --- |
+| `test/test1.ecl` | 主回归（语言各节，含 `code().run()`） | 65 |
+| `test/test2.ecl` | 边界回归（重载/with/闭包/range） | 9 |
+| `test/test3.ecl` | `__asm__` 最小 ABI（rcx 写返回值） | 3 |
+| `test/test4.ecl` | `__asm__` 参数 ABI（rcx/rdx/r8、16 字节步长、str tag） | 5 |
+| `test/test5.ecl` | `__asm__` 编译期求值（for 拼接 + print 副作用） | 3 |
+| `test/test6.ecl` | `__asm__` 综合（多实参/零实参/普通方法混用） | 6 |
+| `test/test7.ecl` | `__exec__` + `__asm__` 双模式（两条路径互斥） | 3 |
+| `test/test8.ecl` | 类方法默认参数（`__init__`/普通方法/`__str__`） | 6 |
+| `test/test9.ecl` | str 码点语义 / list·str 重复 / slice | 9 |
+| `test/test10.ecl` | 下标越界 / 缺 key / 不可下标异常 | 10 |
+| `test/test11.ecl` | 负例：`__asm__` 返回 int（有 `-> str` 注解） | 期望编译失败 |
+| `test/test12.ecl` | 负例：`__asm__` 返回 int（无注解，A3 兜底） | 期望编译失败 |
+
+`test1` ～ `test10` 的测试类都同时写了 `__exec__`（解释执行走它）和
+`__asm__`（AOT 走内联），所以同一份脚本两种模式都能跑、输出逐行相同；
+`test5` / `test6` 的 `[compile-time] …` 只出现在 AOT **编译**输出里，
+不属于运行输出，因此不影响比对。
+
+`test11` / `test12` 是例外：它们只有 `__asm__`，因为要测的就是**编译期报错**
+（`test11` 来自检查器的返回类型检查，`test12` 来自 `asm.py` 求值时的
+「必须返回 str」）。里面的 `check` / `finish` 永远不会执行，只为保持格式统一。
+`test12` 不能补 `__exec__`：补上之后 `run` 模式会回退到 `__exec__` 并成功运行，
+它就不再是负例了。
+
+回归前请确认 `uasm64.exe`、`lld-link.exe` 和 `clang-cl.exe`（或已有
+`runtime.obj`）存在；缺工具时 `compile` 会直接失败。
 
 ## AOT 架构
 
@@ -80,6 +109,24 @@ python tests/run_tests.py
   `example/fs_usage.ecl` 是它的使用/测试脚本；`tests/test_fs.py` 会编译成 DLL
   并在解释器与 AOT 下逐字节比对输出。
 - struct 返回值不属于 C ABI 允许的导出/导入返回类型（检查器会报错）。
+
+### 值语义（AOT 运行时，与解释器对齐）
+
+- `str` 的 `len()` / 下标 `s[i]` / `for c in s` / `list(s)` / `slice(s, a, b)`
+  都按 UTF-8 **码点**计算（`utf8_len` / `utf8_at` / `push_str_chars`），
+  不是字节偏移；`slice` 对 `str` 返回 `str`，对 list/tuple 返回 list。
+  下标越界抛 `IndexError`（与解释器一致）。
+- `list * int` / `str * int` 在 `runtime_mul` 里实现（`n <= 0` 得空结果），
+  两侧顺序都支持（`2 * "ab"` 也行）；重复结果超过 1 GiB 时报
+  `RuntimeError: … 重复后过大`（防止长度溢出/失控分配）。
+- 类方法的默认参数：`gen_class` 用 `asm.py::_emit_defaults_array`（与顶层函数
+  共用同一套 Value 数组布局）铺好默认值，注册完方法后调
+  `runtime_class_method_defaults` 拷进 `EclMethod.defaults`；`call_bound`
+  在 `__init__`、普通方法、`__str__` 等所有方法调用点都会补齐默认值。
+- 下标越界 / 缺 key 的异常与解释器一致：`list[i]`、`tuple[i]`、`str[i]`、
+  `buffer[i]` 越界抛 `IndexError`（赋值用 `list assignment index out of range`），
+  `dict[k]` 缺 key 抛 `KeyError`（消息带 key，如 `KeyError: 'missing'`），
+  对不可下标的对象下标抛 `TypeError`；下标可以是 `int` / `i64` / `i32` / `bool`。
 
 ## 已知差异（与解释器不完全一致的地方）
 
@@ -121,14 +168,42 @@ python tests/run_tests.py
         return a + b
     """
 
-    ctx <- @@py_py(code)      # 脱糖为 py_py().__exec__(code)
-    print(ctx.run(3, 5))
+    @@py_py(code)             # 脱糖为 py_py().__exec__(code)
     ```
     `@@` 只是语法糖：解析成「实例化扁平类 + 调用 `__exec__`」的普通 AST，
     与手写 `py_py().__exec__(code)` 完全等价，因此解释器和 AOT 走同一套 IR。
-    检查器会校验目标类存在且实现了 `__exec__`；没有 import 或类不存在时报错。
-    目标类返回一个带 `.run(...)` 的上下文对象，外部语言的实际解析完全由 ECL
-    代码自己完成，编译器不认识 Python/Lua/JS 语法。目标类的实现有两种常见写法：
-    纯 ECL 解析（可 AOT），或内部用动态 `code()` 编译（解释器模式）。
-    `example/py.ecl` 是仓库里的最小示例。
+    `__exec__` 返回 `none`：代码直接执行，副作用就是输出。
+    检查器会校验目标类存在且实现了 `__exec__` 或 `__asm__`；没有 import 或
+    类不存在时报错。外部语言的实际解析完全由 ECL 代码自己完成，编译器不认识
+    Python/Lua/JS 语法；实现方式可以是纯 ECL 解析（可 AOT），或内部用动态
+    `code()` 编译（解释器模式）。`example/py.ecl` 是仓库里的最小示例。
+
+11. **`__asm__` 编译期内联（仅 AOT）**：
+    ```ecl
+    class asm_hi:
+        def __asm__() -> str:
+            print("[compile-time] 生成 asm_hi")   # 副作用在编译期体现
+            s <- ""
+            for i in 1..=3:
+                s <- s + "nop\n"
+            end
+            return s + "mov qword ptr [rcx], 4\nxor rax, rax"
+        end
+    end
+
+    @@asm_hi("anything")      # 不再实例化，直接 call func_asm_hi__asm__
+    ```
+    - `asm.py` 在编译期用解释器跑一次 `__asm__` 的方法体（`Interpreter.run_ops`），
+      返回值必须是 `str`，否则报 `编译错误: <类>.__asm__ 必须返回 str`。
+    - 生成的 `func_<类名>__asm__ PROC` 遵循 EclFunc ABI：
+      `rcx` = 结果 Value 指针，`rdx` = 参数 Value 数组（每项 16 字节，
+      `args[0]` 是 `@@` 的第一个实参），`r8` = 参数个数；栈帧 / shadow space
+      由手写者负责（后端只生成 `push rbp / mov rbp,rsp / sub rsp,32` 外壳）。
+    - 编译器把 `@@X(args...)` 编译成 IR `('asm_call', dest, 'X', args)`，
+      `asm.py` 把它降成 `call func_X__asm__`；目标类的 `__asm__` 不进运行期
+      方法表（它没有 ECL 函数体）。
+    - 解释执行（`run`）不会内联 `__asm__`：目标类同时实现了 `__exec__` 时回退到
+      旧脱糖语义，否则报「只有 AOT 编译支持」的编译错误（同一个类可以写
+      `__exec__` + `__asm__` 双模式）。
+    - 契约见 `语法库.txt` 第十节。
 

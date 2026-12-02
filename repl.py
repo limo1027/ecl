@@ -19,7 +19,7 @@ import os
 import sys
 import time
 
-ECL_VERSION = "0.1.0"
+ECL_VERSION = "0.2.0"
 HISTFILE = os.path.expanduser("~/.ecl_history")
 
 # ============================================================

@@ -27,6 +27,10 @@ KEYWORD_DOC = {
     "continue": "进入下一轮循环（match 内不可用）。",
     "goto":  "跳转到 label，不能跨函数。",
     "label": "定义跳转标签。",
+    "is": "表示左值是否是右值的类型",
+    "and": "表示与操作",
+    "or": "表示或操作",
+    "not": "表示非操作",
     # 函数
     "def":   "定义函数。带 ':' 是函数体（需 end）；带 '->' 无 ':' 是 dll_import 声明；单行函数 f(x) -> int <- expr 自动 return。",
     "return": "返回。无值/none 返回 none；return null 或 unknown 是错误。",
@@ -50,6 +54,7 @@ KEYWORD_DOC = {
     "@@":     "外部语言执行：@@py_py(code) 脱糖为 py_py().__exec__(code)。需先 import 对应模块。",
     # 特殊值
     "none":    "显式空值，唯一可作为右值/返回值的空值。",
+    "None":    "同 none",
     "null":    "空指针/未初始化。不能作为右值或返回值。",
     "unknown": "使用未定义变量得到的值，编译期警告。不能作为右值或返回值。",
     "True":    "布尔真。",

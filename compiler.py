@@ -1,4 +1,20 @@
-from class_and_vars import *
+from class_and_vars import (
+    # 程序结构
+    CompoundStmt, FuncDefStmt, ClassDefStmt, StructDefStmt,
+    ImportStmt, UsingStmt, DllImportStmt,
+    # 语句
+    IfStmt, WhileStmt, ForStmt, TryStmt, WithStmt, MatchStmt,
+    MatchWildcard, MatchType, MatchLiteral, MatchMulti,
+    BreakStmt, ContinueStmt, GotoStmt, LabelStmt, ReturnStmt, RaiseStmt,
+    ExprStmt, Assign, UnpackAssignStmt, Swap, DefineStmt,
+    ExternalExec,
+    # 表达式
+    Binary, Unary, Call, Literal, WStr, TupleExpr, ListExpr, DictExpr,
+    RangeExpr, IfExpr, Attribute, Subscript, IsCheck, AddressOf,
+    Variable, Starred, CodeLiteral,
+    # 值
+    NULL, UNKNOWN, I64
+)
 from struct_layout import compute_layouts
 import pathlib
 import re
@@ -18,8 +34,19 @@ class CompileError(Exception):
             super().__init__(message)
 
 
+# 「默认参数不是可折叠常量」的哨兵（不能进 IR）
+_NO_CONST = object()
+
+
 class Compiler:
     """AST -> 三地址码 IR"""
+
+    # 内建异常类型名：类可以继承它们，方法里也能写 Exception.__init__(msg)
+    EXC_BASE_NAMES = {
+        'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
+        'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
+        'ConstChangingError', 'SyntaxError', 'DllNotFoundError',
+    }
 
     # AOT 后端（asm.py）已经支持的指令
     BUILTIN_CALLS = {'print', 'str', 'len',
@@ -103,11 +130,27 @@ class Compiler:
 
     # ---------- 工具 ----------
 
+    @staticmethod
+    def _const_default_value(node):
+        """默认参数能折叠成常量就返回常量，否则返回 _NO_CONST。"""
+        if isinstance(node, Literal):
+            return node.value
+        if isinstance(node, Unary) and isinstance(node.right, Literal):
+            v = node.right.value
+            if node.op == '-':
+                return -v
+            if node.op == 'not':
+                return not v
+        return _NO_CONST
+
     def _clean_params(self, stmt):
         """把 stmt.params 清洗成 IR 安全的 params + defaults。
 
         params 里 default 只存 bool（有没有默认值），
-        defaults 里存实际值（降成 Python 常量）。
+        defaults 里存默认值的来源：
+          - 常量（字面量 / 一元字面量）：直接存值，缓存友好；
+          - 其它表达式：在**定义处**求值一次，存 ('tmp', 临时变量)，
+            和 Python 一样（默认值只在 def 执行时算一次）。
         AST 节点不能进 IR。
         """
         clean_params = []
@@ -116,22 +159,11 @@ class Compiler:
             d = p.get('default')
             has_default = d is not None
             if has_default:
-                if isinstance(d, Literal):
-                    defaults[p['name']] = d.value
-                elif isinstance(d, Unary) and isinstance(d.right, Literal):
-                    v = d.right.value
-                    if d.op == '-':
-                        defaults[p['name']] = -v
-                    elif d.op == 'not':
-                        defaults[p['name']] = not v
-                    else:
-                        raise CompileError(
-                            f"默认参数 '{p['name']}' 不支持的一元运算: {d.op}",
-                            stmt)
+                const = self._const_default_value(d)
+                if const is not _NO_CONST:
+                    defaults[p['name']] = const
                 else:
-                    raise CompileError(
-                        f"默认参数 '{p['name']}' 必须是字面量"
-                        f"（不支持 {type(d).__name__}）", stmt)
+                    defaults[p['name']] = ('tmp', self.compile_expr(d))
             clean_params.append({
                 'name': p['name'],
                 'type': p.get('type'),
@@ -224,12 +256,14 @@ class Compiler:
         self.code.append(('label', name))
 
     # ---------- 入口 ----------
-    def compile_program(self, program, dir_name):
+    def compile_program(self, program, dir_name=None):
         def load_module_ast(module_name):
             """加载模块 AST，每次调用都重新读取和解析文件"""
             # 搜索模块文件
             search_paths = [pathlib.Path("."), pathlib.Path(
-                "lib"), pathlib.Path(dir_name)]
+                "lib"),]
+            if dir_name:
+                search_paths.append(pathlib.Path(dir_name))
             module_path = None
             for base in search_paths:
                 candidate = base / (module_name + '.ecl')
@@ -700,6 +734,10 @@ class Compiler:
 
     def _is_int_func(self, stmt):
         if stmt.varargs or stmt.kwargs:
+            return False
+        # 带默认参数的不做 int 特化：int 版本没有默认值机制，
+        # 少传参数时必须走通用调用路径让默认值生效。
+        if any(p.get('default') is not None for p in stmt.params):
             return False
         if len(stmt.params) > 4:
             return False
@@ -1630,6 +1668,16 @@ class Compiler:
                 raise CompileError(f"未知一元运算符: {expr.op}", expr)
             return t
 
+        if isinstance(expr, IsCheck):
+            src = self.compile_expr(expr.value)
+            t = self.new_temp('bool')
+            self.emit('is_type', t, src, expr.type_name)
+            if expr.negate:
+                n = self.new_temp('bool')
+                self.emit('not', n, t)
+                return n
+            return t
+
         if isinstance(expr, Assign):
             val = self.compile_expr(expr.value)
             val_type = self.get_type(val)
@@ -1705,6 +1753,22 @@ class Compiler:
                 return t
 
             has_spread = any(isinstance(a, Starred) for a in expr.args)
+            # 基类内建异常的 __init__：Python 里 super().__init__(msg) 的写法。
+            # ECL 没有 args 元组，就记到实例的隐藏属性 __exc_text__ 上，
+            # 类没定义 __str__ 时用它当 str(实例) 的结果。
+            if (isinstance(expr.func, Attribute)
+                    and isinstance(expr.func.obj, Variable)
+                    and expr.func.attr == '__init__'
+                    and expr.func.obj.name in self.base_names
+                    and expr.func.obj.name in self.EXC_BASE_NAMES
+                    and expr.func.obj.name not in self.known_classes
+                    and len(expr.args) <= 1 and not expr.kwargs
+                    and not has_spread):
+                self_t = self.compile_variable('self')
+                arg_t = self.compile_expr(expr.args[0]) if expr.args else None
+                t = self.new_temp('none')
+                self.emit('exc_init', t, self_t, arg_t)
+                return t
             ret_type = self._call_ret_type(expr.func)
 
             if has_spread:
@@ -2000,6 +2064,10 @@ class Compiler:
             else:
                 raise CompileError(f"int_mode 不支持的一元运算符: {expr.op}", expr)
             return ('tmp', t)
+
+        if isinstance(expr, IsCheck):
+            raise CompileError(
+                "int_mode 不支持 is 判断（请把函数改成普通返回类型）", expr)
 
         if isinstance(expr, IfExpr):
             cond = self.compile_expr_int(expr.condition)

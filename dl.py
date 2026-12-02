@@ -35,7 +35,8 @@ HEADER_SIZE = struct.calcsize(HEADER_FMT)
 # IR 格式版本。改 Compiler 的 IR 指令形状就 +1。
 # 放在 dl.py 里而不是 compiler.py，因为 dl.py 不依赖 compiler，
 # 避免循环 import；compiler.py 可以 `from dl import IR_VERSION`。
-IR_VERSION = 3
+# v4: 新增 ('exc_init', ...) 指令；默认参数值可以是 ('tmp', 临时变量)。
+IR_VERSION = 4
 
 # 文本格式里 NULL 的哨兵（None 用 'None'，NULL 用 '#NULL#'）
 NULL_SENTINEL = '#NULL#'
@@ -483,6 +484,47 @@ def dump_eclc_text(path, flat=False):
         for i, entry in enumerate(exc):
             lines.append(f"exc{i}: {_val_to_text(entry)}")
 
+    return '\n'.join(lines) + '\n'
+
+
+def dump_eclc_pretty(cache_path):
+    """缩进版 dump：func/method_func 的子代码占位符显示为
+    '<code 首子节点~末子节点>'（如 '<code 0.0~0.6>'）。
+    注意：仅供人读，roundtrip 请用 dump_eclc_text。"""
+    ir, exc, aot_mode, src_hash = read_eclc(cache_path)
+    flat = _flatten_ir(ir)
+
+    # 构建 父编号 -> 直接子编号列表 的映射（编号本身已编码层级）
+    kids = {}
+    for name, _op in flat:
+        if '.' in name:
+            parent = name.rsplit('.', 1)[0]
+            kids.setdefault(parent, []).append(name)
+
+    def render(name, op):
+        # func 的 sub_code 在第 2 位，method_func 在第 3 位
+        idx = {'func': 2, 'method_func': 3}.get(op[0])
+        if idx is None:
+            return _val_to_text(op)
+        children = kids.get(name, [])
+        op = list(op)
+        if children:
+            op[idx] = f'<code {children[0]}~{children[-1]}>'
+        else:
+            op[idx] = '<code 空>'
+        return _val_to_text(tuple(op))
+
+    lines = [f"# ECLC v{IR_VERSION} mode={'aot' if aot_mode else 'interp'} "
+             f"src_hash={src_hash.hex()}",
+             f"# ir_len={len(ir)} exc_len={len(exc)}",
+             "--- IR (flat, pretty) ---"]
+    for name, op in flat:
+        depth = name.count('.')
+        lines.append('    ' * depth + f'{name}: {render(name, op)}')
+    if exc:
+        lines.append('--- exception_table (pretty) ---')
+        for i, e in enumerate(exc):
+            lines.append('    ' + f'{i}: {_val_to_text(e)}')
     return '\n'.join(lines) + '\n'
 
 

@@ -1,5 +1,22 @@
 from token_parse import split_token, LexerError
-from class_and_vars import *
+from class_and_vars import (
+    # 程序结构
+    Program, CompoundStmt, FuncDefStmt, ClassDefStmt, StructDefStmt,
+    StructField, DecoratorStmt, ImportStmt, UsingStmt, DllFuncDecl, DllImportStmt,
+    # 语句
+    IfStmt, WhileStmt, ForStmt, TryStmt, WithStmt, MatchStmt, MatchCase,
+    MatchWildcard, MatchType, MatchLiteral, MatchMulti,
+    BreakStmt, ContinueStmt, GotoStmt, LabelStmt, ReturnStmt, RaiseStmt,
+    ExprStmt, Assign, UnpackAssignStmt, UnpackTarget, Swap, DefineStmt,
+    ExternalExec,
+    # 表达式
+    Binary, Unary, Call, Literal, WStr, TupleExpr, ListExpr, DictExpr,
+    RangeExpr, IfExpr, Attribute, Subscript, IsCheck, AddressOf,
+    Variable, Starred, CodeLiteral,
+    # 值
+    NULL, UNKNOWN, BUILTIN_TYPES
+)
+
 from errors import ParseError
 
 
@@ -74,8 +91,7 @@ class Parser:
             # 顶层多余的 end：直接报语法错误（using 不需要 end），
             # 否则 parse_statement() 返回 None 但位置不前进，会死循环。
             if self.match('KEYWORD', 'end'):
-                self.error("多余的 'end'（using 不需要 end，"
-                           "请检查块是否已闭合）", self.current())
+                self.error("多余的 'end' ", self.current())
             before = self.pos
             stmt = self.parse_statement()
             if self.pos == before:
@@ -1107,11 +1123,34 @@ class Parser:
     def parse_compare_expr(self):
         left = self.parse_bor_expr()
         ops = {'=', '==', '!=', '<', '>', '<=', '>='}
-        while self.match('SYMBOL') and self.current().value in ops \
-                and self._same_line():
-            op = self.advance()
-            right = self.parse_bor_expr()
-            left = Binary(left, op.value, right, line=op.line, col=op.col)
+        while self._same_line():
+            tok = self.current()
+            if tok is None:
+                break
+            if tok.type == 'SYMBOL' and tok.value in ops:
+                op = self.advance()
+                right = self.parse_bor_expr()
+                left = Binary(left, op.value, right, line=op.line, col=op.col)
+                continue
+            # x is Type / x is not Type：isinstance 语义，优先级和 == 同级
+            if tok.type == 'KEYWORD' and tok.value == 'is':
+                op = self.advance()
+                negate = False
+                if self.match('KEYWORD', 'not'):
+                    self.advance()
+                    negate = True
+                name_tok = self.current()
+                if not name_tok or name_tok.type not in ('IDENTIFIER',
+                                                         'KEYWORD') \
+                        or name_tok.value in ('is', 'not'):
+                    self.error(
+                        "is 后面必须是类型名（int / str / none / 类名 等）",
+                        name_tok)
+                self.advance()
+                left = IsCheck(left, name_tok.value, negate,
+                               line=op.line, col=op.col)
+                continue
+            break
         return left
 
     def parse_bor_expr(self):
@@ -1209,11 +1248,12 @@ class Parser:
 
         # 关键字字面量
         if tok.type == 'KEYWORD' and tok.value in (
-                'True', 'False', 'true', 'false', 'none', 'null', 'unknown'):
+                'True', 'False', 'true', 'false',
+                'None', 'none', 'null', 'unknown'):
             self.advance()
             value = {'True': True, 'False': False,
                      'true': True, 'false': False,
-                     'none': None, 'null': NULL,
+                     'None': None, 'none': None, 'null': NULL,
                      'unknown': UNKNOWN}[tok.value]
             node = Literal(value, line=tok.line, col=tok.col)
             return self._parse_postfix(node)

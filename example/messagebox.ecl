@@ -10,20 +10,20 @@ dll_import "user32.dll":
     def MessageBoxW(int hwnd, str text, str caption, int flags) -> int
 end
 
-def alert(text):
-    MessageBoxW(0, text, "ECL 提示", 0x40)          # MB_ICONINFORMATION
+def alert(text, title="information"):
+    MessageBoxW(0, text, title, 0x40)          # MB_ICONINFORMATION
 end
 
-def warn(text):
-    MessageBoxW(0, text, "ECL 警告", 0x30)          # MB_ICONWARNING
+def warn(text, title="warning"):
+    MessageBoxW(0, text, title, 0x30)          # MB_ICONWARNING
 end
 
-def error(text):
-    MessageBoxW(0, text, "ECL 错误", 0x10)          # MB_ICONERROR
+def error(text, title="error"):
+    MessageBoxW(0, text, title, 0x10)          # MB_ICONERROR
 end
 
-def ask(text):
-    return MessageBoxW(0, text, "ECL 确认", 0x24)   # MB_ICONQUESTION | MB_YESNO
+def ask(text, title="ask"):
+    return MessageBoxW(0, text, title, 0x24)   # MB_ICONQUESTION | MB_YESNO
     # 返回：IDYES = 6，IDNO = 7
 end
 

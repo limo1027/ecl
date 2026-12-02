@@ -13,6 +13,10 @@
                 __exec__ 契约改为返回 none（代码直接执行，副作用为输出）。
   - 2026-12-26: 明确下标访问语义：越界抛 IndexError、缺 key 抛 KeyError、
                 不可下标抛 TypeError（解释器与 AOT 一致）。
+  - 2026-12-27: 默认参数支持任意表达式（定义处求值一次）；
+                新增大写 None 作为 none 的别名。
+  - 2026-12-28: 支持自定义异常类（class X(Exception) 可 raise，
+                except 按类名/ECL 基类链/内建异常基类名匹配）。
 
 ================================================================
 一、 变量定义
@@ -55,7 +59,7 @@
   - str:     字符串, 长度任意
   - cstr:    C 风格字符串 (char*, dll_import 用)
   - ptr:     裸指针 (void*, dll_import 用)
-  - none:    显式空值 (唯一可作为右值/返回值的空值)
+  - none:    显式空值 (唯一可作为右值/返回值的空值)；大写 None 等价
   - null:    空指针 (释放内存或未初始化后的状态)
   - unknown: 未定义就使用变量时得到的特殊值
   - any:     任意类型
@@ -140,6 +144,30 @@ end
 - break:    跳出最近一层循环（match 内的 break 见第十一节）。
 - goto + label: 跳转到指定标签 (不能跨越函数)。
 
+4. 类型判断 is / is not
+if x is int:
+    # x 是 int
+end
+
+if x is not MyErr:
+    # x 不是 MyErr 及其子类
+end
+
+- 语义等同 isinstance，跟 Python 的 `a is b`（同一对象）无关。
+- 右边只能是类型名或类名:
+    int / i64 / i32 / float / double / str / cstr / ptr / bool /
+    list / dict / tuple / code / function / buffer / wstr /
+    none / null / any / unknown / struct 名 / 自定义类名 /
+    内建异常名 (Exception、ValueError 等)。
+- 类匹配沿继承链：子类实例 is 基类 为真；兄弟类/无关类为假。
+- 异常实例同样按类链判断:
+    raise MyErr("x") 之后，e is MyErr / e is Exception 都为真。
+- 和 except 的关键区别: `is Exception` 没有「匹配一切」的免费通道，
+  普通类实例 r is Exception 为 false。
+- 优先级和 == / != 同级，可以连着写：a is int and b is str。
+- AOT 与解释器一致（同上，走 is_type 指令）。
+- 注意 is 是关键字，不能再当变量名。
+
 ================================================================
 五、 函数
 ================================================================
@@ -158,7 +186,19 @@ f(x) -> int <- x + 1
 - return unknown   → 错误 (unknown 不能作为返回值)
 - 函数末尾无 return → 返回 none
 
-4. 作用域访问
+4. 默认参数
+- 默认值可以是任意表达式，在**定义处求值一次**（和 Python 一样）：
+    g <- 10
+    def f(int a, int b = g + 1, str tag = "x", any cause = none):
+        return a + b
+    end
+    g <- 99
+    f(1)          # b 仍然是 11（默认值只在 def 执行时算过一次）
+- 默认值支持字面量、`none`/`null`、表达式、函数调用等；
+  大写 `None` 等价于 `none`（大小写混用不报错）。
+- 带默认参数的函数不做 int 特化（保证少传参数时默认值生效）。
+
+5. 作用域访问
 x <- 9
 def f(x):
     print(global.x) # 访问全局变量
@@ -172,7 +212,7 @@ def f(x):
     inner()
 end
 
-5. 函数重载
+6. 函数重载
 同名函数，如果参数类型不同，不会覆盖，而是重载。
 
 ================================================================
@@ -260,6 +300,35 @@ finally:
     # 无论是否报错都执行
     print("清理工作完成。")
 end
+
+* raise 的几种写法
+  raise ValueError("boom")      # 内建异常 + 消息
+  raise ValueError              # 只有类型名
+  raise "ValueError: boom"      # 字符串（冒号前是类型名）
+
+* 自定义异常类
+  继承内建异常类型的类可以直接 raise，实例的字段会保留：
+  class MyErr(Exception):
+      def __init__(kind, message):
+          self.kind <- kind
+          self.message <- message
+      end
+      def __str__() -> str:
+          return self.kind + ": " + self.message
+      end
+  end
+  try:
+      raise MyErr("TypeError", "boom")
+  except MyErr as e:            # e 就是这个实例
+      print(e.kind, str(e))     # TypeError TypeError: boom
+  end
+  - 匹配规则：`except X` 依次尝试「异常类名」「ECL 基类链」「内建异常基类名」；
+    `except Exception` 兜底匹配一切。
+  - 所以 class MyIOErr(ValueError) 抛出来的实例，能被 except ValueError 接住。
+  - 没匹配到的 except 会把异常继续向外抛（finally 照常执行）。
+  - 自定义异常对象 str() 走类的 __str__（没定义则输出 <类名 object>）。
+  - 方法里可以写 `Exception.__init__(msg)`（等价 Python 的 super().__init__(msg)）：
+    它把文本记在实例上，类没定义 __str__ 时 str(实例) 就用这段文本。
 
 ================================================================
 九、 导入模块 (Import)

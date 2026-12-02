@@ -1,72 +1,110 @@
 {
-  "name": "ecl-language",
-  "displayName": "ECL Language",
-  "description": "ECL 自研语言支持：高亮、诊断、悬停、补全、跳转、运行",
-  "version": "0.2.1",
-  "engines": {
-    "vscode": "^1.80.0"
-  },
-  "categories": [
-    "Programming Languages"
-  ],
-  "activationEvents": [],
-  "main": "./extension.js",
-  "contributes": {
-    "languages": [
-      {
-        "id": "ecl",
-        "aliases": [
-          "ECL",
-          "ecl"
+    "name": "ecl-language",
+    "displayName": "ECL Language Support",
+    "description": "ECL (Easy Control Language) 语法高亮、LSP、运行/AOT 编译与 .eclc 反汇编预览",
+    "version": "0.2.0",
+    "publisher": "lq",
+    "engines": { "vscode": "^1.80.0" },
+    "categories": ["Programming Languages"],
+    "activationEvents": [
+        "onLanguage:ecl",
+        "onLanguage:eclc",
+        "onCommand:ecl.run",
+        "onCommand:ecl.compile",
+        "onCommand:ecl.dump"
+    ],
+    "main": "./extension.js",
+    "contributes": {
+        "languages": [
+            {
+                "id": "ecl",
+                "aliases": ["ECL", "ecl"],
+                "extensions": [".ecl"],
+                "configuration": "./language-configuration.json"
+            },
+            {
+                "id": "eclc",
+                "aliases": ["ECLC Bytecode", "eclc"],
+                "extensions": [".eclc"]
+            }
         ],
-        "extensions": [
-          ".ecl"
+        "grammars": [
+            { "language": "ecl", "scopeName": "source.ecl", "path": "./syntaxes/ecl.tmLanguage.json" },
+            { "language": "eclc", "scopeName": "source.eclc", "path": "./syntaxes/eclc.tmLanguage.json" }
         ],
-        "configuration": "./language-configuration.json"
-      }
-    ],
-    "grammars": [
-      {
-        "language": "ecl",
-        "scopeName": "source.ecl",
-        "path": "./syntaxes/ecl.tmLanguage.json"
-      }
-    ],
-    "commands": [
-      {
-        "command": "ecl.run",
-        "title": "ECL: 运行当前文件"
-      }
-    ],
-    "keybindings": [
-      {
-        "command": "ecl.run",
-        "key": "f5",
-        "when": "editorLangId == ecl"
-      }
-    ],
-    "menus": {
-      "editor/context": [
-        {
-          "command": "ecl.run",
-          "when": "editorLangId == ecl",
-          "group": "navigation"
-        }
-      ]
+        "commands": [
+            {
+                "command": "ecl.run",
+                "title": "运行当前文件",
+                "category": "ECL",
+                "icon": "$(play)"
+            },
+            {
+                "command": "ecl.compile",
+                "title": "AOT 编译并执行",
+                "category": "ECL",
+                "icon": "$(debug-start)"
+            },
+            {
+                "command": "ecl.dump",
+                "title": "查看 .eclc 结构",
+                "category": "ECL"
+            }
+        ],
+        "menus": {
+            "editor/title/run": [
+                {
+                    "command": "ecl.run",
+                    "when": "editorLangId == ecl",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "ecl.compile",
+                    "when": "editorLangId == ecl",
+                    "group": "navigation@2"
+                }
+            ],
+            "editor/context": [
+                {
+                    "command": "ecl.run",
+                    "when": "editorLangId == ecl",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "ecl.compile",
+                    "when": "editorLangId == ecl",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "ecl.dump",
+                    "when": "resourceExtname == .eclc",
+                    "group": "navigation@3"
+                }
+            ],
+            "explorer/context": [
+                {
+                    "command": "ecl.dump",
+                    "when": "resourceExtname == .eclc",
+                    "group": "navigation@2"
+                }
+            ],
+            "commandPalette": [
+                { "command": "ecl.run" },
+                { "command": "ecl.compile" },
+                { "command": "ecl.dump" }
+            ]
+        },
+        "keybindings": [
+            {
+                "command": "ecl.run",
+                "key": "ctrl+f5",
+                "when": "editorLangId == ecl"
+            },
+            {
+                "command": "ecl.compile",
+                "key": "ctrl+shift+f5",
+                "when": "editorLangId == ecl"
+            }
+        ]
     }
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://example.com/ecl-language.git"
-  },
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "dependencies": {
-    "vscode-languageclient": "^11.0.0"
-  }
 }

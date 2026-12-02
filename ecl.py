@@ -31,7 +31,7 @@ import dl
 import repl
 from token_parse import split_token
 from ast_parse import Parser
-from class_and_vars import (NULL, ImportStmt, ExprStmt, Call, Variable,
+from class_and_vars import (ImportStmt, ExprStmt, Call, Variable,
                             Assign, Swap, Binary, Program)
 from checker import Checker, CheckError
 from compiler import Compiler, CompileError
@@ -62,8 +62,8 @@ LOCAL_COMPILER = runtime_path("clang-cl.exe")
 # 编译（带缓存）
 # ============================================================
 # 模块搜索目录（与 checker / compiler 保持一致）
-MODULE_SEARCH_DIRS = (pathlib.Path('.'), pathlib.Path('example'),
-                      pathlib.Path('lib'))
+MODULE_SEARCH_DIRS = (pathlib.Path('.'),
+                      pathlib.Path('lib'),)
 
 
 def resolve_module_path(module):
@@ -829,6 +829,7 @@ def build_parser():
                         help='输出文件（默认 stdout）')
     p_dump.add_argument('--flat', action='store_true',
                         help='拍平嵌套 func/method_func')
+    p_dump.add_argument('--pretty', action='store_true', help='缩进版（含 flat）')
 
     # ---- load ----
     p_load = sub.add_parser('load', help='从文本重建 .eclc（调试用）')
@@ -909,22 +910,18 @@ def main(argv=None):
         sys.exit(0)
 
     # ---- dump ----
-    if args.cmd == 'dump':
+    elif args.cmd == 'dump':
         if not args.cache.exists():
             print(f"错误：文件不存在: {args.cache}", file=sys.stderr)
             sys.exit(1)
-        try:
-            text = dl.dump_eclc_text(args.cache, flat=args.flat)
-        except dl.EclcFormatError as e:
-            print(f"缓存格式错误: {e}", file=sys.stderr)
-            sys.exit(1)
-        if args.output:
-            args.output.write_text(text, encoding='utf-8', newline='\n')
-            print(f"反汇编: {args.output}")
+        text = (dl.dump_eclc_pretty(str(args.cache)) if args.pretty
+                else dl.dump_eclc_text(str(args.cache), flat=args.flat))
+        if args.output is not None:
+            pathlib.Path(args.output).write_text(text, encoding='utf-8')
+            print(f"已写入: {args.output}")
         else:
-            sys.stdout.write(text)
+            print(text, end='')
         sys.exit(0)
-
     # ---- load ----
     if args.cmd == 'load':
         if not args.text.exists():

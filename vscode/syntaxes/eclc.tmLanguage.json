@@ -1,0 +1,74 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "ECLC Bytecode",
+    "scopeName": "source.eclc",
+    "patterns": [
+        { "include": "#header" },
+        { "include": "#comments" },
+        { "include": "#section-marker" },
+        { "include": "#line-index" },
+        { "include": "#code-placeholder" },
+        { "include": "#opcodes" },
+        { "include": "#registers" },
+        { "include": "#sentinels" },
+        { "include": "#numbers" },
+        { "include": "#strings" },
+        { "include": "#labels" }
+    ],
+    "repository": {
+        "header": {
+            "patterns": [
+                { "name": "keyword.other.version.eclc", "match": "\\bECLC\\s+v\\d+\\b" },
+                { "name": "constant.other.flag.eclc", "match": "(mode|src_hash|ir_len|exc_len)=\\S*" }
+            ]
+        },
+        "comments": {
+            "name": "comment.line.number-sign.eclc",
+            "match": "#.*$"
+        },
+        "section-marker": {
+            "name": "entity.name.section.eclc",
+            "match": "--- (IR( \\((flat|pretty)\\))?|exception_table) ---"
+        },
+        "line-index": {
+            "name": "entity.name.tag.index.eclc",
+            "match": "^\\s*\\d+(\\.\\d+)*:"
+        },
+        "code-placeholder": {
+            "name": "invalid.deprecated.code-placeholder.eclc",
+            "match": "'<code [^']*>'"
+        },
+
+        "opcodes": {
+            "name": "keyword.control.opcode.eclc",
+            "match": "'(func|method_func|class|var|const|store|assign|new_list|list_append|to_tuple|new_dict|dict_set|get_attr|set_attr|get_item|set_item|call|type|len|str|add|sub|mul|div|mod|lt|gt|le|ge|eq|ne|and|or|not|neg|label|goto|if_not_goto|jz|jnz|return|return_none|print|raise|try|except|halt)'"
+        },
+        "registers": {
+            "name": "variable.other.register.eclc",
+            "match": "\\bt\\d+\\b"
+        },
+        "sentinels": {
+            "patterns": [
+                { "name": "constant.language.null.eclc", "match": "#NULL#" },
+                { "name": "support.function.marker.eclc", "match": "'__(double|i64|bigint)__'" }
+            ]
+        },
+        "strings": {
+            "patterns": [
+                { "name": "string.quoted.single.eclc", "begin": "'", "end": "'" },
+                { "name": "string.quoted.double.eclc", "begin": "\"", "end": "\"" }
+            ]
+        },
+        "numbers": {
+            "patterns": [
+                { "name": "constant.numeric.hex.eclc", "match": "\\b0x[0-9a-fA-F]+\\b" },
+                { "name": "constant.numeric.float.eclc", "match": "\\b\\d+\\.\\d+\\b" },
+                { "name": "constant.numeric.eclc", "match": "\\b\\d+\\b" }
+            ]
+        },
+        "labels": {
+            "name": "entity.name.tag.eclc",
+            "match": "'L\\d+'"
+        }
+    }
+}

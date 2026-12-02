@@ -10,7 +10,27 @@
 from decimal import Decimal
 import pathlib
 
-from class_and_vars import *
+from class_and_vars import (
+    # 程序结构
+    CompoundStmt, FuncDefStmt, ClassDefStmt, StructDefStmt,
+    DecoratorStmt, ImportStmt, UsingStmt, DllImportStmt,
+    # 语句
+    IfStmt, WhileStmt, ForStmt, TryStmt, WithStmt, MatchStmt,
+    MatchWildcard, MatchType, MatchMulti,
+    BreakStmt, ContinueStmt, GotoStmt, LabelStmt, ReturnStmt, RaiseStmt,
+    ExprStmt, Assign, UnpackAssignStmt, UnpackTarget, Swap, DefineStmt,
+    ExternalExec,
+    # 表达式
+    Binary, Unary, Call, Literal, WStr, TupleExpr, ListExpr, DictExpr,
+    RangeExpr, IfExpr, Attribute, Subscript, IsCheck, AddressOf,
+    Variable, Starred, CodeLiteral,
+    # 值
+    NULL, UNKNOWN, BUILTIN_TYPES,
+
+    # 类型
+    C_ABI_TYPES, STRUCT_SCALAR_TYPES,
+    I32, I64, MATCH_TYPE_NAMES
+)
 from ast_parse import ParseError, Parser
 from token_parse import split_token, LexerError
 from errors import CheckError
@@ -35,7 +55,7 @@ SCALAR_TYPES = {'int', 'i64', 'i32', 'float', 'double', 'str', 'bool',
 
 
 class Checker:
-    def __init__(self, source_path):
+    def __init__(self, source_path=None):
         # 每层作用域: {name: {type, annotated, is_const}}
         self.scope_stack = [{}]
         # 函数签名: name -> [ {param_types, param_names, defaults_count,
@@ -241,7 +261,9 @@ class Checker:
     def _register_import(self, stmt):
         """把模块里的函数签名 / 类名注册进当前检查器。"""
         search_paths = [pathlib.Path('.'),
-                        pathlib.Path('lib'), pathlib.Path(self.source_path)]
+                        pathlib.Path('lib')]
+        if self.source_path:
+            search_paths.append(pathlib.Path(self.source_path))
         module_path = None
         for base in search_paths:
             candidate = base / (stmt.module + '.ecl')
@@ -581,6 +603,10 @@ class Checker:
 
     def check_function_def(self, stmt):
         self._register_signature(stmt)
+        # 默认值在定义处求值（在函数作用域之外），先单独检查一遍
+        for p in stmt.params:
+            if p.get('default') is not None:
+                self.check_expr(p['default'])
 
         self.push_scope()
         for p in stmt.params:
@@ -639,6 +665,10 @@ class Checker:
 
     def check_method_def(self, method_stmt, base_names=()):
         self._register_signature(method_stmt)
+        # 默认值在类定义处求值（此时 self 还不存在），单独检查
+        for p in method_stmt.params:
+            if p.get('default') is not None:
+                self.check_expr(p['default'])
         self.push_scope()
         self.declare('self', 'any', node=method_stmt)
         # 类体方法里可以直接引用基类名（using b / b.xx()）
@@ -772,6 +802,18 @@ class Checker:
     def check_expr(self, expr):
         if expr is None:
             return 'none'
+
+        if isinstance(expr, IsCheck):
+            # x is Type / x is not Type：和 match case <类型> 同一套类型名
+            self.check_expr(expr.value)
+            name = expr.type_name
+            if name not in MATCH_TYPE_NAMES \
+                    and name not in BUILTIN_TYPES \
+                    and name not in BUILTIN_NAMES \
+                    and name not in self.known_classes \
+                    and name not in self.known_structs:
+                self.warn(f"is 引用了未知类型 '{name}'", expr)
+            return 'bool'
 
         if isinstance(expr, CodeLiteral):
             try:

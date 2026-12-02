@@ -1,7 +1,7 @@
 # test_all.py —— AOT vs 解释器 输出一致性回归
 # 用法：python test_all.py   （在 test 目录下运行，或任意目录均可）
 #
-# 对 test1.ecl ～ test12.ecl：
+# 对 test1.ecl ～ test14.ecl：
 #   - 普通用例：compile 出 exe → 跑 exe；再 `ecl.py run` 同一份源码；
 #     两份 stdout 必须逐字节相同，且进程都正常退出。
 #   - 负例（test11/test12）：它们【故意编译失败】，这里断言编译确实失败，
@@ -24,7 +24,7 @@ EXPECT_COMPILE_FAIL = {
     12: "必须返回 str",              # asm.py：编译期求值兜底
 }
 
-TOTAL = 12
+TOTAL = 15
 
 
 def main():

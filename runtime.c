@@ -133,6 +133,63 @@ static char* my_strdup(const char* s) {
     return p;
 }
 
+// ------------------------------------------------------------
+// 字符串元信息缓存（码点个数 / 是否 ASCII）
+//
+// AOT 里 len(str)、s[i] 都按码点算，而 str 是 NUL 结尾的 char*：
+// 每次都从头扫一遍会让「逐字符扫描」（词法分析器这种）退化成 O(n^2)。
+// 这里按指针缓存一次扫描结果，命中后 s[i] / len(s) 都是 O(1)。
+// 字符串在本运行时里不会被原地修改；指针被复用时用 s->bytes 处的
+// NUL 做一次廉价校验来降低串味风险。
+// ------------------------------------------------------------
+typedef struct StrInfo {
+    const char* p;
+    int64_t bytes;
+    int64_t chars;
+    int ascii;
+} StrInfo;
+
+#define STRINFO_SLOTS 512
+static StrInfo g_strinfo[STRINFO_SLOTS];
+static char g_ascii_char[256][2];
+static int g_ascii_ready = 0;
+
+static void ensure_ascii_table(void) {
+    if (g_ascii_ready) return;
+    for (int i = 0; i < 256; i++) {
+        g_ascii_char[i][0] = (char)i;
+        g_ascii_char[i][1] = 0;
+    }
+    g_ascii_ready = 1;
+}
+
+static StrInfo* str_info(const char* s) {
+    unsigned h = (unsigned)(((uintptr_t)s >> 4) & (STRINFO_SLOTS - 1));
+    StrInfo* e = &g_strinfo[h];
+    if (e->p == s && s && s[e->bytes] == 0) return e;
+    int64_t bytes = 0, chars = 0;
+    int ascii = 1;
+    const char* q = s;
+    while (*q) {
+        unsigned char c = (unsigned char)*q;
+        if (c < 0x80) {
+            q += 1;
+            bytes += 1;
+        } else {
+            int len = utf8_seq_len(q);
+            ascii = 0;
+            q += len;
+            bytes += len;
+        }
+        chars++;
+    }
+    e->p = s;
+    e->bytes = bytes;
+    e->chars = chars;
+    e->ascii = ascii;
+    return e;
+}
+
 static int itoa10(int64_t v, char* buf) {
     char tmp[32]; int n = 0, neg = 0;
     uint64_t mag;
@@ -539,6 +596,7 @@ void runtime_struct_address(Value* result, Value* st);
 void runtime_call(Value* result, Value* f, Value** args, int argc);
 void runtime_call_kw(Value* result, Value* f, Value** args, int64_t* pair);
 void runtime_get_attr(Value* out, Value* obj, const char* name);
+void runtime_set_attr(Value* obj, const char* name, Value* v);
 void runtime_str(Value* result, Value* v);
 void runtime_int(Value* result, Value* v);
 void runtime_to_i64(Value* result, Value* v);
@@ -571,13 +629,16 @@ static unsigned int hash_str(const char* s) {
 Value* get_var_slot(const char* name) {
     unsigned int h = hash_str(name);
     struct VarEntry* e = hash_table[h];
-    while (e) { if (my_strcmp(e->name, name) == 0) return e->val; e = e->next; }
+    while (e) {
+        if (my_strcmp(e->name, name) == 0) return e->val;
+        e = e->next;
+    }
     // 内置异常类型
     {
         static const char* exc_names[] = {
-            "Exception", "ValueError", "TypeError", "IndexError", "KeyError",
-            "ZeroDivisionError", "RuntimeError", "NameError", "AttributeError",
-            "ConstChangingError", "SyntaxError", 0
+            "Exception", "ValueError", "TypeError", "IndexError",
+            "KeyError", "ZeroDivisionError", "RuntimeError", "NameError",
+            "AttributeError", "ConstChangingError", "SyntaxError", 0
         };
         for (int i = 0; exc_names[i]; i++) {
             if (my_strcmp(name, exc_names[i]) == 0) {
@@ -588,12 +649,37 @@ Value* get_var_slot(const char* name) {
             }
         }
     }
+    // 内建类型对象：ECL 程序把 str/int/... 当值传（如 dataclass 工厂），
+    // 解释器里它们是预置类型；这里按同样语义特批，避免落进
+    // VAL_UNKNOWN 兜底槽导致 type() 渲染成 unknown。
+    {
+        static const char* type_names[] = {
+            "str", "int", "float", "double", "bool", "i64", "i32",
+            "bi", "list", "tuple", "dict", "buffer", "wstr", "code",
+            "function", 0
+        };
+        for (int i = 0; type_names[i]; i++) {
+            if (my_strcmp(name, type_names[i]) == 0) {
+                Value* v = alloc_value();
+                // 用 VAL_EXCLASS（只带名字，渲染/比较/is 全按名字走），
+                // 不用 VAL_CLASS（要求完整 EclClass 方法表，造假会崩）
+                v->tag = VAL_EXCLASS;
+                v->s = my_strdup(type_names[i]);
+                return v;
+            }
+        }
+    }
     struct VarEntry* ne = (struct VarEntry*)no_crt_alloc(sizeof(struct VarEntry));
-    ne->name = my_strdup(name); ne->val = alloc_value();
-    ne->val->tag = VAL_UNKNOWN; ne->val->i = 0;
-    ne->next = hash_table[h]; hash_table[h] = ne;
+    ne->name = my_strdup(name);
+    ne->val = alloc_value();
+    ne->val->tag = VAL_UNKNOWN;
+    ne->val->i = 0;
+    ne->next = hash_table[h];
+    hash_table[h] = ne;
     return ne->val;
 }
+
+
 
 static Value* deref_ptr(Value* p) {
     for (int guard = 0; p && p->tag == VAL_REF && guard < 100000; guard++) {
@@ -624,6 +710,12 @@ Value* runtime_deref(Value* slot) {
 // ============================================================
 // 类 / 容器（带 shared）
 // ============================================================
+
+
+// ★ 前置声明：EclMethod.captures 和 EclFunction.captures 用到 EclDict*，
+//   而 EclDict 定义在后面。指针只需名字，不需完整定义。
+typedef struct EclDict EclDict;
+
 typedef struct EclSig {
     int64_t count;
     const char** names;
@@ -631,8 +723,19 @@ typedef struct EclSig {
     int64_t varargs_index;
     int64_t kwargs_index;
 } EclSig;
-typedef struct EclMethod { char* name; void* code; int nparams; EclSig* sig; Value* defaults; struct EclMethod* next; } EclMethod;
-typedef struct EclClass { char* name; EclMethod* methods; struct EclClass** bases; int base_count; } EclClass;
+
+typedef struct EclMethod {
+    char* name;
+    void* code;
+    int nparams;
+    EclSig* sig;
+    Value* defaults;
+    struct EclMethod* next;
+    EclDict* captures;   // ★ 现在合法了
+} EclMethod;
+
+
+typedef struct EclClass { char* name; EclMethod* methods; struct EclClass** bases; int base_count; char* exc_bases[8]; int exc_base_count; } EclClass;
 typedef struct EclAttr { char* name; Value value; struct EclAttr* next; } EclAttr;
 typedef struct EclInstance { int64_t shared; EclClass* cls; EclAttr* attrs; } EclInstance;
 typedef struct EclBoundMethod { EclInstance* self; EclMethod* m; void* builtin; Value self_val; } EclBoundMethod;
@@ -654,6 +757,8 @@ static int64_t dll_to_int(Value* v);
 static double dll_to_double(Value* v);
 static char* dll_utf16_to_utf8(const wchar_t* w);
 static wchar_t* dll_utf8_to_utf16(const char* s);
+static void invoke_method(Value* out, EclMethod* m, EclInstance* self,
+                          Value** args, int argc, Value* kwd);
 
 void runtime_shutdown(void);
 
@@ -1068,137 +1173,206 @@ static EclBoundMethod* make_bound(EclInstance* self, EclMethod* m) {
 }
 
 static void print_value_inner(Value* v, int quote_str) {
-    char buf[64]; int n = 0;
+    char buf[64];
+    int n = 0;
     switch (v->tag) {
-        case VAL_INT: n = itoa10(v->i, buf); write_str(buf, n); break;
-        case VAL_I64: case VAL_I32: n = itoa10(v->i, buf); write_str(buf, n); break;
-        case VAL_BOOL: if (v->i) write_str("True", 4); else write_str("False", 5); break;
-        case VAL_FLOAT: n = dtoa(v->f, buf); write_str(buf, n); break;
-        case VAL_DOUBLE:
-            if (v->f == (double)(int64_t)v->f) {
-                n = itoa10((int64_t)v->f, buf);
-            } else {
-                n = dtoa(v->f, buf);
-            }
-            write_str(buf, n); break;
-        case VAL_STR:
+    case VAL_INT:
+        n = itoa10(v->i, buf);
+        write_str(buf, n);
+        break;
+    case VAL_I64:
+    case VAL_I32:
+        n = itoa10(v->i, buf);
+        write_str(buf, n);
+        break;
+    case VAL_BOOL:
+        if (v->i) write_str("True", 4);
+        else write_str("False", 5);
+        break;
+    case VAL_FLOAT:
+        n = dtoa(v->f, buf);
+        write_str(buf, n);
+        break;
+    case VAL_DOUBLE:
+        if (v->f == (double)(int64_t)v->f) {
+            n = itoa10((int64_t)v->f, buf);
+        } else {
+            n = dtoa(v->f, buf);
+        }
+        write_str(buf, n);
+        break;
+    case VAL_STR:
         if (quote_str) {
             write_str("'", 1);
             {
                 const char* s = v->s;
-                const char* run = s;   /* 当前未转义段的起点 */
+                const char* run = s; /* 当前未转义段的起点 */
                 while (*s) {
                     if (*s == '\\' || *s == '\'' || *s == '\"' ||
-                        *s == '\n'  || *s == '\t') {
-                        if (s > run)
-                            write_str(run, (int64_t)(s - run));  /* 普通字符整块写，UTF-8 序列完整 */
+                        *s == '\n' || *s == '\t') {
+                        if (s > run) write_str(run, (int64_t)(s - run));
+                        /* 普通字符整块写，UTF-8 序列完整 */
                         switch (*s) {
-                            case '\\': write_str("\\\\", 2); break;
-                            case '\'': write_str("\\'", 2); break;
-                            case '\"': write_str("\\\"", 2); break;
-                            case '\n': write_str("\\n", 2);  break;
-                            case '\t': write_str("\\t", 2);  break;
+                        case '\\': write_str("\\\\", 2); break;
+                        case '\'': write_str("\\'", 2); break;
+                        case '\"': write_str("\\\"", 2); break;
+                        case '\n': write_str("\\n", 2); break;
+                        case '\t': write_str("\\t", 2); break;
                         }
                         s++;
                         run = s;
                     } else {
-                        s++;   /* 多字节 UTF-8 的后续字节 0x80+ 永远落进这里，随整块输出 */
+                        s++;
+                        /* 多字节 UTF-8 的后续字节 0x80+ 永远落进这里，随整块输出 */
                     }
                 }
-                if (s > run)
-                    write_str(run, (int64_t)(s - run));
+                if (s > run) write_str(run, (int64_t)(s - run));
             }
             write_str("'", 1);
         } else {
             write_str(v->s, my_strlen(v->s));
         }
         break;
-
-
-        case VAL_BUFFER: {
-            char b[40]; int k = itoa10(((EclBuffer*)v->ptr)->size, b);
-            write_str("<buffer ", 8); write_str(b, k); write_str(">", 1); break;
-        }
-        case VAL_STRUCT: {
-            const char* n = ((EclStruct*)v->ptr)->type_name;
-            write_str("<", 1); write_str(n, my_strlen(n)); write_str(">", 1); break;
-        }
-        case VAL_WSTR: {
-            char* s = dll_utf16_to_utf8((wchar_t*)v->ptr);
-            write_utf8_as_gbk(s, my_strlen(s));
-            no_crt_free(s);
-            break;
-        }
-        case VAL_NULL: write_str("null", 4); break;
-        case VAL_NONE: write_str("none", 4); break;
-        case VAL_UNKNOWN: write_str("unknown", 7); break;
-        case VAL_CODE: write_str("<code>", 6); break;
-        case VAL_EXC: {
-            EclExc* e = (EclExc*)v->ptr;
-            write_str(e->msg, my_strlen(e->msg)); break;
-        }
-        case VAL_BASEPROXY: {
-            EclBaseProxy* p = (EclBaseProxy*)v->ptr;
-            write_str("<base ", 6); write_str(p->base->name, my_strlen(p->base->name));
-            write_str(">", 1); break;
-        }
-        case VAL_EXCLASS: {
-            write_str("<class ", 7); write_str(v->s, my_strlen(v->s));
-            write_str(">", 1); break;
-        }
-        case VAL_FUNCTION: write_str("<function>", 10); break;
-        case VAL_BIGINT: {
-            char* s = bi_to_dec((EclBigInt*)v->ptr);
-            write_str(s, my_strlen(s));
-            break;
-        }
-        case VAL_CLASS: {
-            EclClass* c = (EclClass*)v->ptr;
-            write_str("<class ", 7); write_str(c->name, my_strlen(c->name)); write_str(">", 1); break;
-        }
-        case VAL_INSTANCE: {
-            EclInstance* inst = (EclInstance*)v->ptr;
-            EclMethod* m = find_method(inst->cls, "__str__");
-            if (m) {
-                Value r; Value self; self.tag = VAL_INSTANCE; self.ptr = inst;
-                Value* args[1]; args[0] = &self;
-                ((EclFuncPtr)m->code)(&r, args, 1);
-                print_value_inner(&r, quote_str); return;
-            }
-            write_str("<", 1); write_str(inst->cls->name, my_strlen(inst->cls->name)); write_str(" object>", 8); break;
-        }
-        case VAL_BOUND: write_str("<bound method>", 14); break;
-        case VAL_LIST: {
-            EclList* l = (EclList*)v->ptr;
-            write_str("[", 1);
-            for (int64_t i = 0; i < l->len; i++) {
-                if (i) write_str(", ", 2);
-                print_value_inner(&l->items[i], 1);
-            }
-            write_str("]", 1); break;
-        }
-        case VAL_TUPLE: {
-            EclList* l = (EclList*)v->ptr;
-            write_str("(", 1);
-            for (int64_t i = 0; i < l->len; i++) {
-                if (i) write_str(", ", 2);
-                print_value_inner(&l->items[i], 1);
-            }
-            if (l->len == 1) write_str(",", 1);
-            write_str(")", 1); break;
-        }
-        case VAL_DICT: {
-            EclDict* d = (EclDict*)v->ptr;
-            write_str("{", 1); int first = 1;
-            for (EclDictEntry* e = d->head; e; e = e->order_next) {
-                if (!first) write_str(", ", 2); first = 0;
-                print_value_inner(&e->key, 1);
+    case VAL_BUFFER: {
+        char b[40];
+        int k = itoa10(((EclBuffer*)v->ptr)->size, b);
+        write_str("<buffer ", 8);
+        write_str(b, k);
+        write_str(">", 1);
+        break;
+    }
+    case VAL_STRUCT: {
+        const char* n = ((EclStruct*)v->ptr)->type_name;
+        write_str("<", 1);
+        write_str(n, my_strlen(n));
+        write_str(">", 1);
+        break;
+    }
+    case VAL_WSTR: {
+        char* s = dll_utf16_to_utf8((wchar_t*)v->ptr);
+        write_utf8_as_gbk(s, my_strlen(s));
+        no_crt_free(s);
+        break;
+    }
+    case VAL_NULL:
+        write_str("null", 4);
+        break;
+    case VAL_NONE:
+        write_str("none", 4);
+        break;
+    case VAL_UNKNOWN:
+        write_str("unknown", 7);
+        break;
+    case VAL_CODE:
+        write_str("<code>", 6);
+        break;
+    case VAL_EXC: {
+        // 和解释器一致：异常对象 str() 得到 "类型: 消息"
+        EclExc* e = (EclExc*)v->ptr;
+        if (e->type && e->type[0]) {
+            write_str(e->type, my_strlen(e->type));
+            if (e->msg && e->msg[0]) {
                 write_str(": ", 2);
-                print_value_inner(&e->val, 1);
+                write_str(e->msg, my_strlen(e->msg));
             }
-            write_str("}", 1); break;
+        } else if (e->msg) {
+            write_str(e->msg, my_strlen(e->msg));
         }
-        default: write_str("<value>", 7); break;
+        break;
+    }
+    case VAL_BASEPROXY: {
+        EclBaseProxy* p = (EclBaseProxy*)v->ptr;
+        write_str("<base ", 6);
+        write_str(p->base->name, my_strlen(p->base->name));
+        write_str(">", 1);
+        break;
+    }
+    case VAL_EXCLASS: {
+        write_str("<class ", 7);
+        write_str(v->s, my_strlen(v->s));
+        write_str(">", 1);
+        break;
+    }
+    case VAL_FUNCTION:
+        write_str("<function>", 10);
+        break;
+    case VAL_BIGINT: {
+        char* s = bi_to_dec((EclBigInt*)v->ptr);
+        write_str(s, my_strlen(s));
+        break;
+    }
+    case VAL_CLASS: {
+        EclClass* c = (EclClass*)v->ptr;
+        write_str("<class ", 7);
+        write_str(c->name, my_strlen(c->name));
+        write_str(">", 1);
+        break;
+    }
+    case VAL_INSTANCE: {
+        EclInstance* inst = (EclInstance*)v->ptr;
+        EclMethod* m = find_method(inst->cls, "__str__");
+        if (m) {
+            Value r;
+            // 走 invoke_method：__str__ 可能有闭包捕获（如 dataclass），
+            // 裸调函数指针会绕过捕获栈，方法内读到 unknown
+            invoke_method(&r, m, inst, 0, 0, 0);
+            print_value_inner(&r, quote_str);
+            return;
+        }
+        {
+            // 没定义 __str__：如果调过基类异常的 __init__，用它记下的文本
+            EclAttr* txt = find_attr(inst, "__exc_text__");
+            if (txt && txt->value.tag == VAL_STR && txt->value.s) {
+                write_str(txt->value.s, my_strlen(txt->value.s));
+                break;
+            }
+        }
+        write_str("<", 1);
+        write_str(inst->cls->name, my_strlen(inst->cls->name));
+        write_str(" object>", 8);
+        break;
+    }
+    case VAL_BOUND:
+        write_str("<bound method>", 14);
+        break;
+    case VAL_LIST: {
+        EclList* l = (EclList*)v->ptr;
+        write_str("[", 1);
+        for (int64_t i = 0; i < l->len; i++) {
+            if (i) write_str(", ", 2);
+            print_value_inner(&l->items[i], 1);
+        }
+        write_str("]", 1);
+        break;
+    }
+    case VAL_TUPLE: {
+        EclList* l = (EclList*)v->ptr;
+        write_str("(", 1);
+        for (int64_t i = 0; i < l->len; i++) {
+            if (i) write_str(", ", 2);
+            print_value_inner(&l->items[i], 1);
+        }
+        if (l->len == 1) write_str(",", 1);
+        write_str(")", 1);
+        break;
+    }
+    case VAL_DICT: {
+        EclDict* d = (EclDict*)v->ptr;
+        write_str("{", 1);
+        int first = 1;
+        for (EclDictEntry* e = d->head; e; e = e->order_next) {
+            if (!first) write_str(", ", 2);
+            first = 0;
+            print_value_inner(&e->key, 1);
+            write_str(": ", 2);
+            print_value_inner(&e->val, 1);
+        }
+        write_str("}", 1);
+        break;
+    }
+    default:
+        write_str("<value>", 7);
+        break;
     }
 }
 
@@ -2090,13 +2264,20 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         }
         char* buf = (char*)no_crt_alloc(4096);
         int n = 0;
+        int eof = 0;
         HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
         while (n < 4095) {
             char ch = 0; DWORD got = 0;
-            if (!ReadFile(h, &ch, 1, &got, 0) || got == 0) break;
+            if (!ReadFile(h, &ch, 1, &got, 0) || got == 0) { eof = 1; break; }
             if (ch == '\n') break;
             if (ch == '\r') continue;
             buf[n++] = ch;
+        }
+        if (eof && n == 0) {
+            // 输入结束：返回 none（空行仍然是空字符串 ""），方便判断 EOF
+            result->tag = VAL_NONE;
+            result->i = 0;
+            return;
         }
         buf[n] = 0;
         result->tag = VAL_STR;
@@ -2104,7 +2285,12 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         return;
     }
     if (my_strcmp(name, "write") == 0) { builtin_write(result, args, (int)argc, 0); return; }
-    if (my_strcmp(name, "eprint") == 0) { builtin_write(result, args, (int)argc, 1); return; }
+    if (my_strcmp(name, "eprint") == 0) {
+        // 和解释器的 eprint 一致：写完补一个换行（write 才是不换行的）
+        builtin_write(result, args, (int)argc, 1);
+        write_str_err("\n", 1);
+        return;
+    }
     if (my_strcmp(name, "double") == 0) {
         if (argc) {
             runtime_float(result, args[0]);
@@ -2657,7 +2843,10 @@ static EclFunction* choose_overload(EclFunction* fn, Value** args, int argc) {
 
 static void invoke_method(Value* out, EclMethod* m, EclInstance* self,
                           Value** args, int argc, Value* kwd) {
+    int pushed = 0;
+    if (m->captures) { runtime_cap_push_value(m->captures); pushed = 1; }
     call_bound(out, m->code, m->sig, m->defaults, self, args, argc, kwd);
+    if (pushed) runtime_cap_pop();
 }
 
 static void builtin_list_append(Value* result, Value** args, int argc) {
@@ -2770,6 +2959,16 @@ void runtime_class_add_method(EclClass* cls, const char* name, void* code, int64
 // defaults: 与 sig->count 等长的 Value 数组（tag == -1 表示该位置没有默认值），
 // NULL 表示该方法没有默认参数。类方法注册后栈帧就失效了，所以按值拷贝一份。
 // 用独立的入口（而不是加第 5 个参数）是为了不改变既有 4 参数调用约定。
+void runtime_method_captures(EclClass* cls, const char* name, Value* dict) {
+    if (!cls || !name || !dict || dict->tag != VAL_DICT) return;
+    for (EclMethod* p = cls->methods; p; p = p->next) {
+        if (my_strcmp(p->name, name) == 0) {
+            p->captures = (EclDict*)dict->ptr;
+            return;
+        }
+    }
+}
+
 void runtime_class_method_defaults(EclClass* cls, const char* name,
                                    Value* defaults) {
     if (!cls || !name || !defaults) return;
@@ -3381,10 +3580,18 @@ void runtime_get_item(Value* out, Value* obj, Value* idx) {
     }
 
     if (obj->tag == VAL_STR && is_index) {
-        int64_t n = utf8_len(obj->s);
+        // 走 str_info 缓存：纯 ASCII 时下标就是字节下标，取单字符也不分配
+        ensure_ascii_table();
+        StrInfo* si = str_info(obj->s);
+        int64_t n = si->chars;
         if (i < 0) i += n;
         if (i < 0 || i >= n) {
             runtime_raise_error("IndexError: string index out of range");
+        }
+        if (si->ascii) {
+            out->tag = VAL_STR;
+            out->s = g_ascii_char[(unsigned char)obj->s[i]];
+            return;
         }
         const char* p = utf8_at(obj->s, i);
         out->tag = VAL_STR;
@@ -3467,97 +3674,147 @@ void runtime_set_item(Value* obj, Value* idx, Value* val) {
 // ============================================================
 static int format_value(Value* v, char* out, int cap, int quote_str) {
     int n = 0;
-#define PUT(ch) do { if (n < cap) out[n++] = (char)(ch); } while (0)
-#define PUTS(s) do { const char* _s = (s); while (*_s) PUT(*_s++); } while (0)
+    // 注意：PUT 一律累加 n，只有 n < cap 时才真的写。
+    // 这样 cap = 0 就是「只算需要多长」（runtime_str 先用它算长度再分配）。
+#define PUT(ch) do { if (n < cap) out[n] = (char)(ch); n++; } while (0)
+#define PUTS(s) do { const char* _s = (s); while (*_s) { char _c = *_s++; PUT(_c); } } while (0)
     switch (v->tag) {
-        case VAL_INT: case VAL_I64: case VAL_I32: {
-            char b[32]; int k = itoa10(v->i, b);
-            for (int i = 0; i < k; i++) PUT(b[i]);
-            break;
-        }
-        case VAL_BOOL:
-            PUTS(v->i ? "True" : "False");
-            break;
-        case VAL_FLOAT:
-            { char b[64]; int k = dtoa(v->f, b); for (int i = 0; i < k; i++) PUT(b[i]); }
-            break;
-        case VAL_DOUBLE:
-            { char b[64]; int k; if (v->f == (double)(int64_t)v->f) k = itoa10((int64_t)v->f, b); else k = dtoa(v->f, b);
-              for (int i = 0; i < k; i++) PUT(b[i]); }
-            break;
-        case VAL_STR:
-            if (quote_str) {
-                PUT('\'');
-                for (const char* s = v->s; *s; s++) {
-                    switch (*s) {
-                    case '\\': PUTS("\\\\"); break;
-                    case '\'': PUTS("\\'");  break;
-                    case '\"': PUTS("\\\""); break;
-                    case '\n': PUTS("\\n");  break;
-                    case '\t': PUTS("\\t");  break;
-                    default:   PUT(*s);      break;
-                    }
+    case VAL_INT:
+    case VAL_I64:
+    case VAL_I32: {
+        char b[32];
+        int k = itoa10(v->i, b);
+        for (int i = 0; i < k; i++) PUT(b[i]);
+        break;
+    }
+    case VAL_BOOL:
+        PUTS(v->i ? "True" : "False");
+        break;
+    case VAL_FLOAT: {
+        char b[64];
+        int k = dtoa(v->f, b);
+        for (int i = 0; i < k; i++) PUT(b[i]);
+    }
+    break;
+    case VAL_DOUBLE: {
+        char b[64];
+        int k;
+        if (v->f == (double)(int64_t)v->f) k = itoa10((int64_t)v->f, b);
+        else k = dtoa(v->f, b);
+        for (int i = 0; i < k; i++) PUT(b[i]);
+    }
+    break;
+    case VAL_STR:
+        if (quote_str) {
+            PUT('\'');
+            for (const char* s = v->s; *s; s++) {
+                switch (*s) {
+                case '\\': PUTS("\\\\"); break;
+                case '\'': PUTS("\\'"); break;
+                case '\"': PUTS("\\\""); break;
+                case '\n': PUTS("\\n"); break;
+                case '\t': PUTS("\\t"); break;
+                default: PUT(*s); break;
                 }
-                PUT('\'');
+            }
+            PUT('\'');
+        } else {
+            /* 顶层：保持现状，裸输出（print "it's" 不该看到引号） */
+            PUTS(v->s);
+        }
+        break;
+    case VAL_NULL: PUTS("null"); break;
+    case VAL_NONE: PUTS("none"); break;
+    case VAL_UNKNOWN: PUTS("unknown"); break;
+    case VAL_BIGINT: {
+        char* s = bi_to_dec((EclBigInt*)v->ptr);
+        PUTS(s);
+        break;
+    }
+    case VAL_LIST:
+    case VAL_TUPLE: {
+        EclList* l = (EclList*)v->ptr;
+        PUT(v->tag == VAL_LIST ? '[' : '(');
+        for (int64_t i = 0; i < l->len; i++) {
+            if (i) { PUT(','); PUT(' '); }
+            n += format_value(&l->items[i], out + n, cap - n, 1);
+        }
+        if (v->tag == VAL_TUPLE && l->len == 1) PUT(',');
+        PUT(v->tag == VAL_LIST ? ']' : ')');
+        break;
+    }
+    case VAL_DICT: {
+        EclDict* d = (EclDict*)v->ptr;
+        int first = 1;
+        PUT('{');
+        for (EclDictEntry* e = d->head; e; e = e->order_next) {
+            if (!first) { PUT(','); PUT(' '); }
+            first = 0;
+            n += format_value(&e->key, out + n, cap - n, 1);
+            PUT(':');
+            PUT(' ');
+            n += format_value(&e->val, out + n, cap - n, 1);
+        }
+        PUT('}');
+        break;
+    }
+    case VAL_INSTANCE: {
+        EclInstance* inst = (EclInstance*)v->ptr;
+        EclMethod* m = find_method(inst->cls, "__str__");
+        if (m) {
+            Value r;
+            // 走 invoke_method：__str__ 可能有闭包捕获（如 dataclass），
+            // 裸调 call_bound 会绕过捕获栈，方法内读到 unknown
+            invoke_method(&r, m, inst, 0, 0, 0);
+            n += format_value(&r, out + n, cap - n, 0);
+            value_release(&r);
+        } else {
+            EclAttr* txt = find_attr(inst, "__exc_text__");
+            if (txt && txt->value.tag == VAL_STR && txt->value.s) {
+                PUTS(txt->value.s);
             } else {
-                /* 顶层：保持现状，裸输出（print "it's" 不该看到引号） */
-                PUTS(v->s);
+                PUT('<');
+                PUTS(inst->cls->name);
+                PUTS(" object>");
             }
-            break;
-
-        case VAL_NULL: PUTS("null"); break;
-        case VAL_NONE: PUTS("none"); break;
-        case VAL_UNKNOWN: PUTS("unknown"); break;
-        case VAL_BIGINT: {
-            char* s = bi_to_dec((EclBigInt*)v->ptr);
-            PUTS(s); break;
         }
-        case VAL_LIST: case VAL_TUPLE: {
-            EclList* l = (EclList*)v->ptr;
-            PUT(v->tag == VAL_LIST ? '[' : '(');
-            for (int64_t i = 0; i < l->len; i++) {
-                if (i) { PUT(','); PUT(' '); }
-                n += format_value(&l->items[i], out + n, cap - n, 1);
+        break;
+    }
+    case VAL_CLASS:
+        PUT('<');
+        PUTS("class ");
+        PUTS(((EclClass*)v->ptr)->name);
+        PUT('>');
+        break;
+    case VAL_FUNCTION:
+    case VAL_BOUND:
+        PUTS("<function>");
+        break;
+    case VAL_EXC: {
+        EclExc* e = (EclExc*)v->ptr;
+        if (e->type && e->type[0]) {
+            PUTS(e->type);
+            if (e->msg && e->msg[0]) {
+                PUTS(": ");
+                PUTS(e->msg);
             }
-            if (v->tag == VAL_TUPLE && l->len == 1) PUT(',');
-            PUT(v->tag == VAL_LIST ? ']' : ')');
-            break;
+        } else if (e->msg) {
+            PUTS(e->msg);
         }
-        case VAL_DICT: {
-            EclDict* d = (EclDict*)v->ptr;
-            int first = 1;
-            PUT('{');
-            for (EclDictEntry* e = d->head; e; e = e->order_next) {
-                if (!first) { PUT(','); PUT(' '); }
-                first = 0;
-                n += format_value(&e->key, out + n, cap - n, 1);
-                PUT(':'); PUT(' ');
-                n += format_value(&e->val, out + n, cap - n, 1);
-            }
-            PUT('}');
-            break;
-        }
-        case VAL_INSTANCE: {
-            EclInstance* inst = (EclInstance*)v->ptr;
-            EclMethod* m = find_method(inst->cls, "__str__");
-            if (m) {
-                Value r; Value selfv; selfv.tag = VAL_INSTANCE; selfv.ptr = inst;
-                call_bound(&r, m->code, m->sig, m->defaults, inst, 0, 0, 0);
-                n += format_value(&r, out + n, cap - n, 0);
-                value_release(&r);
-            } else {
-                PUT('<'); PUTS(inst->cls->name); PUTS(" object>");
-            }
-            break;
-        }
-        case VAL_CLASS:
-            PUT('<'); PUTS("class "); PUTS(((EclClass*)v->ptr)->name); PUT('>');
-            break;
-        case VAL_FUNCTION: case VAL_BOUND: PUTS("<function>"); break;
-        case VAL_EXC: PUTS(((EclExc*)v->ptr)->msg); break;
-        case VAL_EXCLASS: PUT('<'); PUTS("class "); PUTS(v->s); PUT('>'); break;
-        case VAL_CODE: PUTS("<code>"); break;
-        default: PUTS("<value>"); break;
+        break;
+    }
+    case VAL_EXCLASS:
+        PUT('<');
+        PUTS("class ");
+        PUTS(v->s);
+        PUT('>');
+        break;
+    case VAL_CODE:
+        PUTS("<code>");
+        break;
+    default:
+        PUTS("<value>");
+        break;
     }
     if (n < cap) out[n] = 0;
     return n;
@@ -3566,8 +3823,17 @@ static int format_value(Value* v, char* out, int cap, int quote_str) {
 }
 
 void runtime_str(Value* result, Value* v) {
-    char* buf = (char*)no_crt_alloc(8192);
-    format_value(v, buf, 8191, 0);
+    // 先只算长度（cap = 0 不写），再按需分配：字符串可能远大于固定缓冲，
+    // 之前写死 8192 字节会让长文本既被截断、又不补 NUL（后续 strlen 跑飞）。
+    int need = format_value(v, 0, 0, 0);
+    char* buf = (char*)no_crt_alloc((size_t)need + 1);
+    if (!buf) {
+        result->tag = VAL_STR;
+        result->s = my_strdup("");
+        return;
+    }
+    format_value(v, buf, need + 1, 0);
+    buf[need] = 0;
     result->tag = VAL_STR;
     result->s = buf;
 }
@@ -3744,6 +4010,14 @@ void runtime_float(Value* result, Value* v) {
         }
         result->f = b->sign < 0 ? -r : r;
     }
+    else if (v->tag == VAL_STR) {
+        // 和解释器一致：float("3.5") 解析字符串（以前这里直接给 0.0）
+        if (load_ucrt() && g_strtod) {
+            result->f = g_strtod(v->s, 0);
+        } else {
+            result->f = 0.0;
+        }
+    }
     else {
         result->f = 0.0;
     }
@@ -3753,7 +4027,7 @@ void runtime_len(Value* result, Value* v) {
     v = deref_ptr(v);
     result->tag = VAL_INT;
     if (v->tag == VAL_STR) {
-        result->i = utf8_len(v->s);
+        result->i = str_info(v->s)->chars;
     }
     else if (v->tag == VAL_LIST || v->tag == VAL_TUPLE) {
         result->i = ((EclList*)v->ptr)->len;
@@ -3779,33 +4053,40 @@ void runtime_bool(Value* result, Value* v) {
 void runtime_type(Value* result, Value* v) {
     result->tag = VAL_STR;
     switch (v->tag) {
-        case VAL_INT: result->s = my_strdup("int"); break;
-        case VAL_I64: result->s = my_strdup("i64"); break;
-        case VAL_I32: result->s = my_strdup("i32"); break;
-        case VAL_BOOL: result->s = my_strdup("bool"); break;
-        case VAL_FLOAT: result->s = my_strdup("float"); break;
-        case VAL_DOUBLE: result->s = my_strdup("double"); break;
-        case VAL_STR: result->s = my_strdup("str"); break;
-        case VAL_BUFFER: result->s = my_strdup("buffer"); break;
-        case VAL_STRUCT: result->s = my_strdup(((EclStruct*)v->ptr)->type_name); break;
-        case VAL_WSTR: result->s = my_strdup("wstr"); break;
-        case VAL_LIST: result->s = my_strdup("list"); break;
-        case VAL_TUPLE: result->s = my_strdup("tuple"); break;
-        case VAL_DICT: result->s = my_strdup("dict"); break;
-        case VAL_NULL: result->s = my_strdup("null"); break;
-        case VAL_NONE: result->s = my_strdup("none"); break;
-        case VAL_UNKNOWN: result->s = my_strdup("unknown"); break;
-        case VAL_EXC: result->s = my_strdup(((EclExc*)v->ptr)->type); break;
-        case VAL_BASEPROXY: result->s = my_strdup(((EclBaseProxy*)v->ptr)->base->name); break;
-        case VAL_EXCLASS: result->s = my_strdup("class"); break;
-        case VAL_CODE: result->s = my_strdup("code"); break;
-        case VAL_FUNCTION: case VAL_BOUND: result->s = my_strdup("function"); break;
-        case VAL_CLASS: result->s = my_strdup("class"); break;
-        case VAL_BIGINT: result->s = my_strdup("bi"); break;
-        case VAL_INSTANCE: result->s = ((EclInstance*)v->ptr)->cls->name; break;
-        default: result->s = my_strdup("unknown"); break;
+    case VAL_INT:      result->s = my_strdup("int"); break;
+    case VAL_I64:      result->s = my_strdup("i64"); break;
+    case VAL_I32:      result->s = my_strdup("i32"); break;
+    case VAL_BOOL:     result->s = my_strdup("bool"); break;
+    case VAL_FLOAT:    result->s = my_strdup("float"); break;
+    case VAL_DOUBLE:   result->s = my_strdup("double"); break;
+    case VAL_STR:      result->s = my_strdup("str"); break;
+    case VAL_BUFFER:   result->s = my_strdup("buffer"); break;
+    case VAL_STRUCT:   result->s = my_strdup(((EclStruct*)v->ptr)->type_name); break;
+    case VAL_WSTR:     result->s = my_strdup("wstr"); break;
+    case VAL_LIST:     result->s = my_strdup("list"); break;
+    case VAL_TUPLE:    result->s = my_strdup("tuple"); break;
+    case VAL_DICT:     result->s = my_strdup("dict"); break;
+    case VAL_NULL:     result->s = my_strdup("null"); break;
+    case VAL_NONE:     result->s = my_strdup("none"); break;
+    case VAL_UNKNOWN:  result->s = my_strdup("unknown"); break;
+    case VAL_EXC:      result->s = my_strdup(((EclExc*)v->ptr)->type); break;
+    case VAL_BASEPROXY:result->s = my_strdup(((EclBaseProxy*)v->ptr)->base->name); break;
+    case VAL_EXCLASS:
+        // ★ 返回类型自己的名字（str/int/...），和 print_value_inner
+        //   的 "<class 名>" 渲染一致；旧版硬编码 "class" 会让
+        //   type(str) 打出 "class"。
+        result->s = my_strdup(v->s ? v->s : "class");
+        break;
+    case VAL_CODE:     result->s = my_strdup("code"); break;
+    case VAL_FUNCTION:
+    case VAL_BOUND:    result->s = my_strdup("function"); break;
+    case VAL_CLASS:    result->s = my_strdup("class"); break;
+    case VAL_BIGINT:   result->s = my_strdup("bi"); break;
+    case VAL_INSTANCE: result->s = ((EclInstance*)v->ptr)->cls->name; break;
+    default:           result->s = my_strdup("unknown"); break;
     }
 }
+
 void runtime_range(Value* result, Value* start, Value* end, int64_t step) {
     int64_t a = (start->tag == VAL_INT || start->tag == VAL_I64 ||
                  start->tag == VAL_I32) ? start->i : 0;
@@ -3859,13 +4140,29 @@ void runtime_match_eq(Value* out, Value* a, Value* b) {
     out->i = runtime_values_equal(a, b);
 }
 
+// `is` 的类链判断：类名 / 内建异常基类名 / ECL 基类（递归）。
+// 注意和 except 的区别：这里没有 "Exception 匹配一切" 的免费通道。
+static int is_class_a(EclClass* cls, const char* name, int depth) {
+    if (!cls || depth > 32) return 0;
+    if (my_strcmp(cls->name, name) == 0) return 1;
+    for (int i = 0; i < cls->exc_base_count; i++) {
+        if (cls->exc_bases[i] && my_strcmp(cls->exc_bases[i], name) == 0)
+            return 1;
+    }
+    for (int i = 0; i < cls->base_count; i++) {
+        if (is_class_a(cls->bases[i], name, depth + 1)) return 1;
+    }
+    return 0;
+}
+
 void runtime_is_type(Value* out, Value* v, const char* name) {
     int r = 0;
     if (my_strcmp(name, "any") == 0) r = 1;
     else if (my_strcmp(name, "unknown") == 0) r = (v->tag == VAL_UNKNOWN);
     else if (my_strcmp(name, "none") == 0) r = (v->tag == VAL_NONE);
     else if (my_strcmp(name, "null") == 0) r = (v->tag == VAL_NULL);
-    else if (my_strcmp(name, "int") == 0) r = (v->tag == VAL_INT);
+    else if (my_strcmp(name, "int") == 0)
+        r = (v->tag == VAL_INT || v->tag == VAL_BIGINT);
     else if (my_strcmp(name, "i64") == 0) r = (v->tag == VAL_I64);
     else if (my_strcmp(name, "i32") == 0) r = (v->tag == VAL_I32);
     else if (my_strcmp(name, "cstr") == 0) r = (v->tag == VAL_STR);
@@ -3878,12 +4175,22 @@ void runtime_is_type(Value* out, Value* v, const char* name) {
     else if (my_strcmp(name, "tuple") == 0) r = (v->tag == VAL_TUPLE);
     else if (my_strcmp(name, "dict") == 0) r = (v->tag == VAL_DICT);
     else if (my_strcmp(name, "code") == 0) r = (v->tag == VAL_CODE);
+    else if (my_strcmp(name, "buffer") == 0) r = (v->tag == VAL_BUFFER);
+    else if (my_strcmp(name, "wstr") == 0) r = (v->tag == VAL_WSTR);
     else if (my_strcmp(name, "function") == 0)
         r = (v->tag == VAL_FUNCTION || v->tag == VAL_BOUND);
     else if (v->tag == VAL_INSTANCE)
-        r = (my_strcmp(((EclInstance*)v->ptr)->cls->name, name) == 0);
+        r = is_class_a(((EclInstance*)v->ptr)->cls, name, 0);
     else if (v->tag == VAL_CLASS)
-        r = (my_strcmp(((EclClass*)v->ptr)->name, name) == 0);
+        r = is_class_a((EclClass*)v->ptr, name, 0);
+    else if (v->tag == VAL_EXC)
+        r = (my_strcmp(((EclExc*)v->ptr)->type, name) == 0
+             || my_strcmp(name, "Exception") == 0);
+    else if (v->tag == VAL_EXCLASS)
+        r = (my_strcmp(v->s, name) == 0
+             || my_strcmp(name, "Exception") == 0);
+    else if (v->tag == VAL_STRUCT)
+        r = (my_strcmp(((EclStruct*)v->ptr)->type_name, name) == 0);
     out->tag = VAL_BOOL;
     out->i = r;
 }
@@ -4038,9 +4345,18 @@ int64_t runtime_get_attr_opt(Value* out, Value* obj, const char* name) {
 }
 
 void runtime_class_add_base(EclClass* cls, Value* base) {
-    if (base->tag != VAL_CLASS) return;
-    if (cls->base_count >= 64) return;
-    cls->bases[cls->base_count++] = (EclClass*)base->ptr;
+    if (!cls || !base) return;
+    if (base->tag == VAL_CLASS) {
+        if (cls->base_count >= 64) return;
+        cls->bases[cls->base_count++] = (EclClass*)base->ptr;
+        return;
+    }
+    if (base->tag == VAL_EXCLASS) {
+        // 内建异常类型（Exception/ValueError/...）：不是 EclClass，
+        // 但要参与 except 的类型匹配，所以记下名字。
+        if (cls->exc_base_count >= 8) return;
+        cls->exc_bases[cls->exc_base_count++] = my_strdup(base->s);
+    }
 }
 
 void runtime_base_view(Value* out, Value* self, const char* base_name) {
@@ -4076,12 +4392,23 @@ static int exception_depth = 0;
 static int exc_active = 0;
 static char* exc_type = 0;
 static char* exc_message = 0;
+// 自定义异常：raise 的是某个 ECL 类实例时，这里保存实例和它的类，
+// 以便 `except MyErr as e` 拿到真对象、`except 基类名` 沿类链匹配。
+static Value exc_value;
+static int exc_value_set = 0;
+static EclClass* exc_class = 0;
+
+static void clear_exc_value(void) {
+    exc_value_set = 0;
+    exc_class = 0;
+}
 
 static void set_current_exception(const char* msg, const char* forced_type) {
     const char* colon = 0;
     for (const char* p = msg; *p; p++) {
         if (*p == ':') { colon = p; break; }
     }
+    clear_exc_value();
     if (forced_type) {
         exc_type = my_strdup(forced_type);
         exc_message = my_strdup(msg);
@@ -4100,6 +4427,32 @@ static void set_current_exception(const char* msg, const char* forced_type) {
     exc_active = 1;
 }
 
+// 自定义异常：类型名固定是类名，消息是 str(实例)（有 __str__ 就用它）
+static void set_current_instance_exception(Value* v, EclClass* cls) {
+    Value text;
+    runtime_str(&text, v);
+    exc_type = cls ? my_strdup(cls->name) : my_strdup("Exception");
+    exc_message = text.tag == VAL_STR ? text.s : my_strdup("");
+    exc_value = *v;
+    exc_value_set = 1;
+    exc_class = cls;
+    exc_active = 1;
+}
+
+// 类链匹配：类名 / 内建异常基类名 / ECL 基类（递归）
+static int exc_class_matches(EclClass* cls, const char* wanted, int depth) {
+    if (!cls || depth > 32) return 0;
+    if (my_strcmp(cls->name, wanted) == 0) return 1;
+    for (int i = 0; i < cls->exc_base_count; i++) {
+        if (cls->exc_bases[i] && my_strcmp(cls->exc_bases[i], wanted) == 0)
+            return 1;
+    }
+    for (int i = 0; i < cls->base_count; i++) {
+        if (exc_class_matches(cls->bases[i], wanted, depth + 1)) return 1;
+    }
+    return 0;
+}
+
 void runtime_raise_error(const char* msg) {
     set_current_exception(msg, 0);
     if (exception_depth > 0) {
@@ -4113,12 +4466,38 @@ void runtime_raise_error(const char* msg) {
     ExitProcess(1);
 }
 
+// 未捕获异常的统一输出：类型 + 消息
+static void report_unhandled(void) {
+    write_str("Unhandled Exception: ", 21);
+    write_str(exc_type ? exc_type : "Exception",
+              my_strlen(exc_type ? exc_type : "Exception"));
+    if (exc_message && exc_message[0]) {
+        write_str(": ", 2);
+        write_str(exc_message, my_strlen(exc_message));
+    }
+    write_str("\n", 1);
+    runtime_shutdown();
+    ExitProcess(1);
+}
+
 void runtime_raise_value(Value* v) {
     if (v->tag == VAL_EXC) {
         EclExc* e = (EclExc*)v->ptr;
         set_current_exception(e->msg, e->type);
     } else if (v->tag == VAL_EXCLASS) {
         set_current_exception("", v->s);
+    } else if (v->tag == VAL_INSTANCE) {
+        // 自定义异常：raise MyErr("TypeError", "boom")
+        EclClass* cls = ((EclInstance*)v->ptr)->cls;
+        set_current_instance_exception(v, cls);
+    } else if (v->tag == VAL_CLASS) {
+        // raise MyErr（抛类本身）：只有类型名，没有实例
+        EclClass* cls = (EclClass*)v->ptr;
+        clear_exc_value();
+        exc_type = cls ? my_strdup(cls->name) : my_strdup("Exception");
+        exc_message = my_strdup("");
+        exc_class = cls;
+        exc_active = 1;
     } else if (v->tag == VAL_STR) {
         set_current_exception(v->s, 0);
     } else {
@@ -4128,11 +4507,7 @@ void runtime_raise_value(Value* v) {
         exception_depth--;
         runtime_longjmp(exception_stack[exception_depth], 1);
     }
-    write_str("Unhandled Exception: ", 21);
-    write_str(exc_type, my_strlen(exc_type));
-    write_str("\n", 1);
-    runtime_shutdown();
-    ExitProcess(1);
+    report_unhandled();
 }
 
 void runtime_reraise(void) {
@@ -4141,11 +4516,32 @@ void runtime_reraise(void) {
         exception_depth--;
         runtime_longjmp(exception_stack[exception_depth], 1);
     }
-    write_str("Unhandled Exception: ", 21);
-    write_str(exc_type, my_strlen(exc_type));
-    write_str("\n", 1);
-    runtime_shutdown();
-    ExitProcess(1);
+    report_unhandled();
+}
+
+// 基类内建异常的 __init__（Python 里 super().__init__(msg) 的写法）：
+// ECL 没有 args 元组，把文本记到实例的隐藏属性 __exc_text__ 上；
+// 类没定义 __str__ 时用它当 str(实例) 的结果。
+void runtime_exc_init(Value* self, Value* msg) {
+    if (!self) return;
+    const char* text = "";
+    if (msg) {
+        Value s;
+        runtime_str(&s, msg);
+        if (s.tag == VAL_STR && s.s) text = s.s;
+    }
+    if (self->tag == VAL_INSTANCE) {
+        Value v;
+        v.tag = VAL_STR;
+        v.s = my_strdup(text);
+        runtime_set_attr(self, "__exc_text__", &v);
+        return;
+    }
+    if (self->tag == VAL_EXC) {
+        EclExc* e = (EclExc*)self->ptr;
+        e->msg = my_strdup(text);
+        return;
+    }
 }
 
 void runtime_exc_match(Value* out, const char* wanted) {
@@ -4153,6 +4549,8 @@ void runtime_exc_match(Value* out, const char* wanted) {
     if (exc_active) {
         if (!wanted) r = 1;
         else if (my_strcmp(wanted, "Exception") == 0) r = 1;
+        else if (exc_value_set && exc_class) r = exc_class_matches(exc_class, wanted, 0);
+        else if (exc_class) r = exc_class_matches(exc_class, wanted, 0);
         else r = (my_strcmp(exc_type, wanted) == 0);
     }
     out->tag = VAL_BOOL;
@@ -4160,6 +4558,12 @@ void runtime_exc_match(Value* out, const char* wanted) {
 }
 
 void runtime_get_exc_value(Value* out) {
+    if (exc_value_set) {
+        // 自定义异常：把 raise 的那个实例原样交出去
+        *out = exc_value;
+        value_share(out);
+        return;
+    }
     EclExc* e = (EclExc*)no_crt_alloc(sizeof(EclExc));
     e->type = exc_active ? exc_type : my_strdup("none");
     e->msg = exc_active ? exc_message : my_strdup("");
@@ -4591,41 +4995,75 @@ static double dll_to_double(Value* v) {
 }
 
 static char* dll_fill_struct(DllLayout* L, Value* v) {
-    char* buf = (char*)no_crt_alloc((size_t)(L->size > 0 ? L->size : 1));
-    if (!buf) return 0;
-    memset(buf, 0, (size_t)L->size);
-    if (!v || v->tag != VAL_DICT) return buf;
-    EclDict* d = (EclDict*)v->ptr;
-    for (int i = 0; i < L->nfields; i++) {
-        Value key;
-        key.tag = VAL_STR;
-        key.s = L->fname[i];
-        EclDictEntry* e = dict_find(d, key);
-        if (!e) continue;
-        Value* fv = &e->val;
-        char* dst = buf + L->foffset[i];
-        const char* t = L->ftype[i];
-        DllLayout* sub = dll_find_layout(t);
-        if (sub) {
-            char* nested = dll_fill_struct(sub, fv);
-            if (nested) memcpy(dst, nested, (uint64_t)sub->size);
-        } else if (my_strcmp(t, "bool") == 0 || my_strcmp(t, "i32") == 0) {
-            *(int32_t*)dst = (int32_t)dll_to_int(fv);
-        } else if (my_strcmp(t, "i64") == 0 || my_strcmp(t, "int") == 0) {
-            *(int64_t*)dst = dll_to_int(fv);
-        } else if (my_strcmp(t, "float") == 0) {
-            *(float*)dst = (float)dll_to_double(fv);
-        } else if (my_strcmp(t, "double") == 0) {
-            *(double*)dst = dll_to_double(fv);
-        } else if (my_strcmp(t, "str") == 0) {
-            if (fv->tag == VAL_STR) *(wchar_t**)dst = dll_utf8_to_utf16(fv->s);
-        } else if (my_strcmp(t, "cstr") == 0) {
-            if (fv->tag == VAL_STR) *(char**)dst = fv->s;
-        } else if (my_strcmp(t, "ptr") == 0) {
-            *(void**)dst = (void*)(intptr_t)dll_to_int(fv);
-        }
-    }
-    return buf;
+	char* buf = (char*)no_crt_alloc((size_t)(L->size > 0 ? L->size : 1));
+	if (!buf) return 0;
+	memset(buf, 0, (size_t)L->size);
+	if (!v || v->tag != VAL_DICT) return buf;
+	EclDict* d = (EclDict*)v->ptr;
+	for (int i = 0; i < L->nfields; i++) {
+		Value key;
+		key.tag = VAL_STR;
+		key.s = L->fname[i];
+		EclDictEntry* e = dict_find(d, key);
+		if (!e) continue;
+		Value* fv = &e->val;
+		char* dst = buf + L->foffset[i];
+		const char* t = L->ftype[i];
+		DllLayout* sub = dll_find_layout(t);
+		if (sub) {
+			char* nested = dll_fill_struct(sub, fv);
+			if (nested) memcpy(dst, nested, (uint64_t)sub->size);
+		}
+		else if (my_strcmp(t, "bool") == 0 || my_strcmp(t, "i32") == 0) {
+			*(int32_t*)dst = (int32_t)dll_to_int(fv);
+		}
+		else if (my_strcmp(t, "i64") == 0 || my_strcmp(t, "int") == 0) {
+			*(int64_t*)dst = dll_to_int(fv);
+		}
+		else if (my_strcmp(t, "float") == 0) {
+			*(float*)dst = (float)dll_to_double(fv);
+		}
+		else if (my_strcmp(t, "double") == 0) {
+			*(double*)dst = dll_to_double(fv);
+		}
+		else if (my_strcmp(t, "str") == 0) {
+			if (fv->tag == VAL_STR) {
+				wchar_t* w = dll_utf8_to_utf16(fv->s);
+				if (!w) {
+					runtime_raise_error("RuntimeError: struct str 字段 UTF-16 转换失败");
+				}
+				*(wchar_t**)dst = w;
+			}
+		}
+		else if (my_strcmp(t, "cstr") == 0) {
+			if (fv->tag == VAL_STR) *(char**)dst = fv->s;
+		}
+		else if (my_strcmp(t, "ptr") == 0) {
+			*(void**)dst = (void*)(intptr_t)dll_to_int(fv);
+		}
+	}
+	return buf;
+}
+
+/* 校验 struct 缓冲区中指定字段是否非 NULL（用于必填指针字段） */
+static void dll_check_nonnull(DllLayout* L, char* buf, const char* field,
+                              const char* struct_name) {
+	int idx = struct_field_index(L, field);
+	if (idx < 0) return;
+	char* p = buf + L->foffset[idx];
+	if (*(void**)p == 0) {
+		char mbuf[192];
+		char* msg = "ValueError: struct 缺少必填字段 ";
+		char* q = mbuf;
+		while (*msg) *q++ = *msg++;
+		const char* n1 = struct_name;
+		while (*n1 && q < mbuf + 150) *q++ = *n1++;
+		*q++ = '.';
+		const char* n2 = field;
+		while (*n2 && q < mbuf + 185) *q++ = *n2++;
+		*q = 0;
+		runtime_raise_error(mbuf);
+	}
 }
 
 static void dll_dict_set_str(Value* dict, const char* key, Value* val) {
@@ -4704,181 +5142,218 @@ static HANDLE dll_load_lib(const char* path) {
     return h;
 }
 
-void runtime_dll_call(Value* dest, const char* spec, Value** args,
-                      int64_t nargs) {
-    char path[260], fname[128], ret[32];
-    const char* p = spec;
-    dll_copy_name(path, 260, &p, '|', '|');
-    if (*p == '|') p++;
-    dll_copy_name(fname, 128, &p, '|', '|');
-    if (*p == '|') p++;
-    dll_copy_name(ret, 32, &p, '|', '|');
-    if (*p == '|') p++;
-    char ptypes[16][32];
-    int pmods[16];
-    int np = 0;
-    while (*p && np < 16) {
-        dll_copy_name(ptypes[np], 32, &p, ':', ';');
-        pmods[np] = 0;
-        if (*p == ':') {
-            p++;
-            char mod[16];
-            dll_copy_name(mod, 16, &p, ';', '|');
-            if (my_strcmp(mod, "ptr") == 0) pmods[np] = 1;
-            else if (my_strcmp(mod, "in") == 0) pmods[np] = 2;
-            else if (my_strcmp(mod, "out") == 0) pmods[np] = 3;
-        }
-        np++;
-        if (*p == ';') p++;
-    }
-    if (nargs != np) runtime_raise_error("TypeError: DLL 参数数量不匹配");
-    HANDLE h = dll_load_lib(path);
-    void* fn = GetProcAddress(h, fname);
-    if (!fn) {
-        char buf[256];
-        char* msg = "AttributeError: 找不到 DLL 函数 '";
-        char* q = buf;
-        while (*msg) *q++ = *msg++;
-        p = fname;
-        while (*p) *q++ = *p++;
-        *q++ = '\'';
-        *q = 0;
-        runtime_raise_error(buf);
-        return;
-    }
-
-    uint64_t slots[32];
-    uint64_t types = 0;
-    char* struct_bufs[32];
-    Value* struct_dicts[32];
-    int struct_mods[32];
-    DllLayout* struct_layouts[32];
-    int struct_count = 0;
-    uint64_t allocs[64];
-    int alloc_count = 0;
-
-    for (int i = 0; i < np; i++) {
-        const char* t = ptypes[i];
-        int mod = pmods[i];
-        Value* v = args[i];
-        DllLayout* L = dll_find_layout(t);
-        if (L) {
-            char* buf;
-            if (mod == 3) {
-                buf = (char*)no_crt_alloc((size_t)(L->size > 0 ? L->size : 1));
-                memset(buf, 0, (size_t)L->size);
-            } else {
-                buf = dll_fill_struct(L, v);
-            }
-            allocs[alloc_count++] = (uint64_t)(uintptr_t)buf;
-            if (mod == 0 && (L->size == 1 || L->size == 2 ||
-                             L->size == 4 || L->size == 8)) {
-                /* 小结构体按值放在整数寄存器里 */
-                if (L->size == 1) slots[i] = *(uint8_t*)buf;
-                else if (L->size == 2) slots[i] = *(uint16_t*)buf;
-                else if (L->size == 4) slots[i] = *(uint32_t*)buf;
-                else slots[i] = *(uint64_t*)buf;
-            } else {
-                slots[i] = (uint64_t)(uintptr_t)buf;
-            }
-            if (mod == 1 || mod == 3) {
-                struct_bufs[struct_count] = buf;
-                struct_dicts[struct_count] = v;
-                struct_mods[struct_count] = mod;
-                struct_layouts[struct_count] = L;
-                struct_count++;
-            }
-            types |= 0ULL << (i * 2);
-        } else if (my_strcmp(t, "float") == 0) {
-            float f = (float)dll_to_double(v);
-            uint32_t bits;
-            memcpy(&bits, &f, 4);
-            slots[i] = bits;
-            if (i < 4) types |= 1ULL << (i * 2);
-        } else if (my_strcmp(t, "double") == 0) {
-            double d = dll_to_double(v);
-            memcpy(&slots[i], &d, 8);
-            if (i < 4) types |= 2ULL << (i * 2);
-        } else if (my_strcmp(t, "str") == 0) {
-            wchar_t* w = (v && v->tag == VAL_STR)
-                             ? dll_utf8_to_utf16(v->s) : dll_utf8_to_utf16("");
-            allocs[alloc_count++] = (uint64_t)(uintptr_t)w;
-            slots[i] = (uint64_t)(uintptr_t)w;
-        } else if (my_strcmp(t, "wstr") == 0) {
-            if (v && v->tag == VAL_WSTR) {
-                slots[i] = (uint64_t)(uintptr_t)v->ptr;
-            } else {
-                wchar_t* w = dll_utf8_to_utf16(
-                    (v && v->tag == VAL_STR) ? v->s : "");
-                allocs[alloc_count++] = (uint64_t)(uintptr_t)w;
-                slots[i] = (uint64_t)(uintptr_t)w;
-            }
-        } else if (my_strcmp(t, "cstr") == 0) {
-            if (v && v->tag == VAL_INT) {
-                slots[i] = (uint64_t)v->i;
-            } else {
-                const char* s = (v && v->tag == VAL_STR) ? v->s : "";
-                slots[i] = (uint64_t)(uintptr_t)s;
-            }
-        } else if (my_strcmp(t, "ptr") == 0) {
-            slots[i] = (uint64_t)dll_to_int(v);
-        } else {
-            slots[i] = (uint64_t)dll_to_int(v);
-        }
-    }
-
-    uint64_t raw = ecl_invoke(fn, slots, types, np);
-
-    for (int i = 0; i < struct_count; i++) {
-        if (struct_dicts[i] && struct_dicts[i]->tag == VAL_DICT) {
-            dll_read_struct(struct_layouts[i], struct_bufs[i],
-                            struct_dicts[i]);
-        }
-    }
-    (void)allocs;
-    (void)alloc_count;
-
-    if (my_strcmp(ret, "none") == 0) {
-        dest->tag = VAL_NONE;
-        dest->i = 0;
-    } else if (my_strcmp(ret, "bool") == 0) {
-        dest->tag = VAL_BOOL;
-        dest->i = (int32_t)raw != 0;
-    } else if (my_strcmp(ret, "i32") == 0) {
-        dest->tag = VAL_I32;
-        dest->i = (int32_t)raw;
-    } else if (my_strcmp(ret, "i64") == 0) {
-        dest->tag = VAL_I64;
-        dest->i = (int64_t)raw;
-    } else if (my_strcmp(ret, "int") == 0) {
-        dest->tag = VAL_INT;
-        dest->i = (int64_t)raw;
-    } else if (my_strcmp(ret, "float") == 0) {
-        float f;
-        uint32_t bits = (uint32_t)ecl_xmm0_result;
-        memcpy(&f, &bits, 4);
-        dest->tag = VAL_FLOAT;
-        dest->f = (double)f;
-    } else if (my_strcmp(ret, "double") == 0) {
-        double d;
-        memcpy(&d, &ecl_xmm0_result, 8);
-        dest->tag = VAL_DOUBLE;
-        dest->f = d;
-    } else if (my_strcmp(ret, "str") == 0) {
-        dest->tag = VAL_STR;
-        dest->s = dll_utf16_to_utf8((const wchar_t*)(uintptr_t)raw);
-    } else if (my_strcmp(ret, "cstr") == 0) {
-        const char* s = (const char*)(uintptr_t)raw;
-        dest->tag = VAL_STR;
-        dest->s = my_strdup(s ? s : "");
-    } else if (my_strcmp(ret, "ptr") == 0) {
-        dest->tag = VAL_INT;
-        dest->i = (int64_t)raw;
-    } else {
-        dest->tag = VAL_NONE;
-        dest->i = 0;
-    }
+void runtime_dll_call(Value* dest, const char* spec, Value** args, int64_t nargs) {
+	char path[260], fname[128], ret[32];
+	const char* p = spec;
+	dll_copy_name(path, 260, &p, '|', '|');
+	if (*p == '|') p++;
+	dll_copy_name(fname, 128, &p, '|', '|');
+	if (*p == '|') p++;
+	dll_copy_name(ret, 32, &p, '|', '|');
+	if (*p == '|') p++;
+	char ptypes[16][32];
+	int pmods[16];
+	int np = 0;
+	while (*p && np < 16) {
+		dll_copy_name(ptypes[np], 32, &p, ':', ';');
+		pmods[np] = 0;
+		if (*p == ':') {
+			p++;
+			char mod[16];
+			dll_copy_name(mod, 16, &p, ';', '|');
+			if (my_strcmp(mod, "ptr") == 0) pmods[np] = 1;
+			else if (my_strcmp(mod, "in") == 0) pmods[np] = 2;
+			else if (my_strcmp(mod, "out") == 0) pmods[np] = 3;
+		}
+		np++;
+		if (*p == ';') p++;
+	}
+	if (nargs != np) runtime_raise_error("TypeError: DLL 参数数量不匹配");
+	HANDLE h = dll_load_lib(path);
+	void* fn = GetProcAddress(h, fname);
+	if (!fn) {
+		char buf[256];
+		char* msg = "AttributeError: 找不到 DLL 函数 '";
+		char* q = buf;
+		while (*msg) *q++ = *msg++;
+		p = fname;
+		while (*p) *q++ = *p++;
+		*q++ = '\'';
+		*q = 0;
+		runtime_raise_error(buf);
+		return;
+	}
+	uint64_t slots[32];
+	uint64_t types = 0;
+	char* struct_bufs[32];
+	Value* struct_dicts[32];
+	int struct_mods[32];
+	DllLayout* struct_layouts[32];
+	int struct_count = 0;
+	uint64_t allocs[64];
+	int alloc_count = 0;
+	for (int i = 0; i < np; i++) {
+		const char* t = ptypes[i];
+		int mod = pmods[i];
+		Value* v = args[i];
+		DllLayout* L = dll_find_layout(t);
+		if (!L) {
+			/* 未注册 struct：不再静默传 NULL（会把 NULL 传给 DLL 直接崩进程），
+			   只有确实是基础类型时才继续走后面的分支 */
+			int is_base = 0;
+			static const char* base_types[] = {
+				"bool", "i32", "i64", "int", "float", "double",
+				"str", "wstr", "cstr", "ptr", 0
+			};
+			for (int b = 0; base_types[b]; b++) {
+				if (my_strcmp(t, base_types[b]) == 0) { is_base = 1; break; }
+			}
+			if (!is_base) {
+				char buf[128];
+				char* msg = "TypeError: dll 参数类型不是已注册的 struct: '";
+				char* q = buf;
+				while (*msg) *q++ = *msg++;
+				const char* n = t;
+				while (*n && q < buf + 110) *q++ = *n++;
+				*q++ = '\'';
+				*q = 0;
+				runtime_raise_error(buf);
+				return;
+			}
+		}
+		if (L) {
+			char* buf;
+			if (mod == 3) {
+				buf = (char*)no_crt_alloc((size_t)(L->size > 0 ? L->size : 1));
+				memset(buf, 0, (size_t)L->size);
+			} else {
+				buf = dll_fill_struct(L, v);
+				/* 必填指针字段校验：传 NULL 会直接崩在被调 DLL 里 */
+				if (buf && my_strcmp(t, "OPENFILENAMEW") == 0) {
+					dll_check_nonnull(L, buf, "lpstrFile", t);
+				}
+			}
+			allocs[alloc_count++] = (uint64_t)(uintptr_t)buf;
+			if (mod == 0 && (L->size == 1 || L->size == 2 || L->size == 4 || L->size == 8)) {
+				/* 小结构体按值放在整数寄存器里 */
+				if (L->size == 1) slots[i] = *(uint8_t*)buf;
+				else if (L->size == 2) slots[i] = *(uint16_t*)buf;
+				else if (L->size == 4) slots[i] = *(uint32_t*)buf;
+				else slots[i] = *(uint64_t*)buf;
+			} else {
+				slots[i] = (uint64_t)(uintptr_t)buf;
+			}
+			if (mod == 1 || mod == 3) {
+				struct_bufs[struct_count] = buf;
+				struct_dicts[struct_count] = v;
+				struct_mods[struct_count] = mod;
+				struct_layouts[struct_count] = L;
+				struct_count++;
+			}
+			types |= 0ULL << (i * 2);
+		}
+		else if (my_strcmp(t, "float") == 0) {
+			float f = (float)dll_to_double(v);
+			uint32_t bits;
+			memcpy(&bits, &f, 4);
+			slots[i] = bits;
+			if (i < 4) types |= 1ULL << (i * 2);
+		}
+		else if (my_strcmp(t, "double") == 0) {
+			double d = dll_to_double(v);
+			memcpy(&slots[i], &d, 8);
+			if (i < 4) types |= 2ULL << (i * 2);
+		}
+		else if (my_strcmp(t, "str") == 0) {
+			wchar_t* w = (v && v->tag == VAL_STR) ? dll_utf8_to_utf16(v->s) : dll_utf8_to_utf16("");
+			allocs[alloc_count++] = (uint64_t)(uintptr_t)w;
+			slots[i] = (uint64_t)(uintptr_t)w;
+		}
+		else if (my_strcmp(t, "wstr") == 0) {
+			if (v && v->tag == VAL_WSTR) {
+				slots[i] = (uint64_t)(uintptr_t)v->ptr;
+			} else {
+				wchar_t* w = dll_utf8_to_utf16(
+					(v && v->tag == VAL_STR) ? v->s : "");
+				allocs[alloc_count++] = (uint64_t)(uintptr_t)w;
+				slots[i] = (uint64_t)(uintptr_t)w;
+			}
+		}
+		else if (my_strcmp(t, "cstr") == 0) {
+			if (v && v->tag == VAL_INT) {
+				slots[i] = (uint64_t)v->i;
+			} else {
+				const char* s = (v && v->tag == VAL_STR) ? v->s : "";
+				slots[i] = (uint64_t)(uintptr_t)s;
+			}
+		}
+		else if (my_strcmp(t, "ptr") == 0) {
+			slots[i] = (uint64_t)dll_to_int(v);
+		}
+		else {
+			slots[i] = (uint64_t)dll_to_int(v);
+		}
+	}
+	uint64_t raw = ecl_invoke(fn, slots, types, np);
+	for (int i = 0; i < struct_count; i++) {
+		if (struct_dicts[i] && struct_dicts[i]->tag == VAL_DICT) {
+			dll_read_struct(struct_layouts[i], struct_bufs[i], struct_dicts[i]);
+		}
+	}
+	(void)allocs;
+	(void)alloc_count;
+	if (my_strcmp(ret, "none") == 0) {
+		dest->tag = VAL_NONE;
+		dest->i = 0;
+	}
+	else if (my_strcmp(ret, "bool") == 0) {
+		dest->tag = VAL_BOOL;
+		dest->i = (int32_t)raw != 0;
+	}
+	else if (my_strcmp(ret, "i32") == 0) {
+		dest->tag = VAL_I32;
+		dest->i = (int32_t)raw;
+	}
+	else if (my_strcmp(ret, "i64") == 0) {
+		dest->tag = VAL_I64;
+		dest->i = (int64_t)raw;
+	}
+	else if (my_strcmp(ret, "int") == 0) {
+		dest->tag = VAL_INT;
+		dest->i = (int64_t)raw;
+	}
+	else if (my_strcmp(ret, "float") == 0) {
+		float f;
+		uint32_t bits = (uint32_t)ecl_xmm0_result;
+		memcpy(&f, &bits, 4);
+		dest->tag = VAL_FLOAT;
+		dest->f = (double)f;
+	}
+	else if (my_strcmp(ret, "double") == 0) {
+		double d;
+		memcpy(&d, &ecl_xmm0_result, 8);
+		dest->tag = VAL_DOUBLE;
+		dest->f = d;
+	}
+	else if (my_strcmp(ret, "str") == 0) {
+		dest->tag = VAL_STR;
+		dest->s = dll_utf16_to_utf8((const wchar_t*)(uintptr_t)raw);
+	}
+	else if (my_strcmp(ret, "cstr") == 0) {
+		const char* s = (const char*)(uintptr_t)raw;
+		dest->tag = VAL_STR;
+		dest->s = my_strdup(s ? s : "");
+	}
+	else if (my_strcmp(ret, "ptr") == 0) {
+		dest->tag = VAL_INT;
+		dest->i = (int64_t)raw;
+	}
+	else {
+		dest->tag = VAL_NONE;
+		dest->i = 0;
+	}
 }
+
 
 // ============================================================
 // 入口

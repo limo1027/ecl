@@ -15,7 +15,9 @@ check("float 变量", y == 3.5)
 check("str 变量", s == "hello")
 check("bool 变量", b == True)
 check("type()", type(x) == "int" and type(y) == "float" and type(s) == "str")
-
+check("not", not b == False)
+check("and", True and b == True)
+check("or", False or b == True)
 int a <- 7
 double d <- 2.5d
 check("类型注解 int", a == 7)

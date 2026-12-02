@@ -64,7 +64,8 @@ KEYWORDS = {
     'break', 'return', 'class', 'import', 'from', 'as', 'try', 'except',
     'finally', 'raise', 'global', 'last', 'using', 'ref', 'define',
     'with', 'match', 'case', 'goto', 'label', 'public', 'private',
-    'const', 'True', 'False', 'true', 'false', 'null', 'none', 'unknown',
+    'const', 'True', 'False', 'true', 'false', 'None', 'null', 'none',
+    'unknown', 'is',
     'any', 'in', 'out', 'struct', 'dll_import',
     'and', 'or', 'not', }
 OPERATORS = [
@@ -126,6 +127,20 @@ class Unary(Expr):
 class AddressOf(Expr):
     """&expr：取缓冲区/结构体的裸地址。"""
     right: Expr
+    line: int = 0
+    col: int = 0
+
+
+@dataclass
+class IsCheck(Expr):
+    """`x is Type` / `x is not Type`：isinstance 语义的类型判断。
+
+    右边只能是类型名/类名（int、str、none、null、list… 或 ECL 类名），
+    走和 `match case <类型>` 同一套 `is_type` 判定。
+    """
+    value: Expr
+    type_name: str
+    negate: bool = False
     line: int = 0
     col: int = 0
 
@@ -977,12 +992,16 @@ class EclOverload:
 
 
 class EclClass:
-    def __init__(self, name, bases, methods, interpreter):
+    def __init__(self, name, bases, methods, interpreter, exc_bases=()):
         self.name = name
         self.bases = bases          # List[EclClass]
+        # 内建异常类型的基类名（如 ValueError/Exception）：它们不是 EclClass，
+        # 但要参与 except 的类型匹配。
+        self.exc_bases = list(exc_bases)
         # name -> (code, params, varargs, kwargs, ret_type, defaults)
         self.methods = methods
         self.interpreter = interpreter
+        self.def_scope = []
 
     def find_method(self, name, _seen=None):
         if name in self.methods:
@@ -999,10 +1018,30 @@ class EclClass:
         return None
 
     def has_base_named(self, name):
+        if name in self.exc_bases:
+            return True
         for base in self.bases:
             if isinstance(base, EclClass):
                 if base.name == name or base.has_base_named(name):
                     return True
+        return False
+
+    def matches_exception(self, wanted, _seen=None):
+        """这个类算不算 `except wanted:` 要匹配的异常类型。"""
+        if not wanted:
+            return True
+        if wanted == 'Exception':
+            return True
+        if _seen is None:
+            _seen = set()
+        if id(self) in _seen:
+            return False
+        _seen.add(id(self))
+        if self.name == wanted or wanted in self.exc_bases:
+            return True
+        for base in self.bases:
+            if isinstance(base, EclClass) and base.matches_exception(wanted, _seen):
+                return True
         return False
 
     def find_base_named(self, name):

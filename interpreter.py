@@ -7,11 +7,18 @@ from decimal import Decimal, InvalidOperation
 from class_and_vars import (
     EclInstance, EclClass, EclFunction, EclOverload, Cell, NULL, UNKNOWN,
     BaseProxy, ScopeView, I64, I32, EclBuffer, EclStruct, WStr,
-    CodeLiteral, _NO_MAGIC, MAGIC_METHODS, REVERSE_METHODS,
+    _NO_MAGIC, MAGIC_METHODS, REVERSE_METHODS,
 )
 from vm import CodeObject, GlobalView, VM
-from compiler import Compiler
 from errors import EclException, ReturnSignal
+
+
+# 内建异常类型名（都是 Exception 的子类）：用于 `is Exception` 判定
+BUILTIN_EXC_NAMES = (
+    'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
+    'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
+    'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',
+)
 
 
 class Interpreter:
@@ -141,7 +148,12 @@ class Interpreter:
         return None
 
     def _builtin_input(self, prompt=""):
-        return input(str(prompt))
+        # 和 AOT 运行时保持一致：读到输入结束返回 none（空行仍然是 ""），
+        # 这样 `while true: line <- input(); if line == none: break` 两边都能用。
+        try:
+            return input(str(prompt))
+        except EOFError:
+            return None
 
     # ---------- 类型 ----------
 
@@ -154,6 +166,12 @@ class Interpreter:
             return 'unknown'
         if isinstance(obj, bool):
             return 'bool'
+        # 内置类型名（int/str/float 等）作为值时，底层是解释器自身的
+        # _builtin_xxx bound method；对用户暴露的类型名是 'type'
+        if (callable(obj)
+                and hasattr(obj, '__self__')
+                and getattr(obj, '__name__', '').startswith('_builtin_')):
+            return obj.__name__[len('_builtin_'):]
         if isinstance(obj, EclException):
             return obj.exc_type
         if isinstance(obj, I64):
@@ -218,11 +236,25 @@ class Interpreter:
             if method_stmt is not None:
                 result = self.call_method_ir(method_stmt, obj, [], {})
                 return self._builtin_str(result)
+            text = obj.attrs.get('__exc_text__')
+            if isinstance(text, str):
+                return text
             return repr(obj)
         if isinstance(obj, Decimal):
             return str(obj)
         if isinstance(obj, bool):
             return "True" if obj else "False"
+        # 内置类型引用（int/str/float 等裸名字）：底层是解释器的
+        # _builtin_xxx 方法，提取出类型名给用户看，绝不暴露内部对象
+        if callable(obj) and hasattr(obj, '__self__') \
+                and obj.__self__ is self \
+                and getattr(obj, '__name__', '').startswith('_builtin_'):
+            return f"<type {obj.__name__[len('_builtin_'):]}>"
+        if isinstance(obj, (list, tuple)):
+            # 容器：元素递归走同一条 str 化路径，保证内外行为一致
+            inner = [self._builtin_str(x) for x in obj]
+            return "(" + ", ".join(inner) + ")" if isinstance(obj, tuple) \
+                else "[" + ", ".join(inner) + "]"
         return str(obj)
 
     def _builtin_int(self, obj):
@@ -456,12 +488,31 @@ class Interpreter:
             return cell.value
         return exc_type
 
+    def exc_base_init(self, obj, msg=None):
+        """`基类异常名.__init__(msg)`：Python 里 super().__init__(msg) 的写法。
+
+        ECL 没有 args 元组，就把文本记到隐藏属性 __exc_text__ 上；
+        类没有 __str__ 时用它当 str(实例) 的结果。
+        """
+        text = "" if msg is None else self._builtin_str(msg)
+        if isinstance(obj, EclInstance):
+            obj.attrs['__exc_text__'] = text
+        elif hasattr(obj, 'message'):
+            obj.message = text
+        return None
+
     @staticmethod
-    def exc_matches(exc_type, wanted):
+    def exc_matches(exc_type, wanted, cls=None):
+        """异常类型匹配：支持自定义异常类（沿基类链 + 内建异常基类名）。
+
+        exc_type 是 raise 时的类型名；cls 是自定义异常类（有则优先按类链匹配）。
+        """
         if wanted is None:
             return True
         if wanted == 'Exception':
             return True
+        if cls is not None and hasattr(cls, 'matches_exception'):
+            return cls.matches_exception(wanted)
         return exc_type == wanted
 
     def convert_type(self, value, type_name, node=None):
@@ -543,9 +594,16 @@ class Interpreter:
             return isinstance(value, (EclFunction, EclOverload)) \
                 or callable(value)
         if isinstance(value, EclInstance):
-            return value.cls.name == name
+            # isinstance 语义：沿 ECL 基类链 + 内建异常基类名
+            cls = value.cls
+            return cls.name == name or cls.has_base_named(name)
         if isinstance(value, EclClass):
-            return value.name == name
+            return value.name == name or value.has_base_named(name)
+        # 内建异常实例（ValueError(...) 之类）：都是 Exception 的子类
+        et = getattr(value, 'exc_type', None)
+        if isinstance(et, str):
+            return et == name \
+                or (name == 'Exception' and et in BUILTIN_EXC_NAMES)
         return False
 
     def match_eq(self, a, b):
@@ -1032,11 +1090,12 @@ class Interpreter:
             else:
                 code, params, varargs, kwargs_name, ret = method_stmt
                 defaults = {}
-            fn = EclFunction('__method__', code, params, varargs,
-                             kwargs_name, ret, self, defaults)
+            fn = EclFunction(
+                '__method__', code, params, varargs, kwargs_name,
+                ret, self, defaults,
+                closure=getattr(instance.cls, 'def_scope', None))
             return self.call_function_ir(
-                fn, tuple(args), kwargs,
-                self_instance=instance)
+                fn, tuple(args), kwargs, self_instance=instance)
         self.error("call_method_ir 不支持 AST 版方法", None)
 
     def call_overload(self, ov, args, kwargs):

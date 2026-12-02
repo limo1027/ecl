@@ -1,26 +1,20 @@
 {
-  "comments": { "lineComment": "#" },
-  "brackets": [
-    ["(", ")"],
-    ["[", "]"],
-    ["{", "}"]
-  ],
-  "autoClosingPairs": [
-    { "open": "(", "close": ")" },
-    { "open": "[", "close": "]" },
-    { "open": "{", "close": "}" },
-    { "open": "\"", "close": "\"", "notIn": ["string"] },
-    { "open": "'", "close": "'", "notIn": ["string"] }
-  ],
-  "surroundingPairs": [
-    ["(", ")"],
-    ["[", "]"],
-    ["{", "}"],
-    ["\"", "\""],
-    ["'", "'"]
-  ],
-  "indentationRules": {
-    "increaseIndentPattern": "^.*def.*$",
-    "decreaseIndentPattern": "^\\s*(end|else|elif)\\b.*$"
-  }
+    "comments": { "lineComment": "#" },
+    "brackets": [
+        ["(", ")"], ["[", "]"], ["{", "}"]
+    ],
+    "autoClosingPairs": [
+        { "open": "(", "close": ")" },
+        { "open": "[", "close": "]" },
+        { "open": "{", "close": "}" },
+        { "open": "\"", "close": "\"", "notIn": ["string"] },
+        { "open": "'", "close": "'", "notIn": ["string"] }
+    ],
+    "surroundingPairs": [
+        ["(", ")"], ["[", "]"], ["{", "}"], ["\"", "\""], ["'", "'"]
+    ],
+    "indentationRules": {
+        "increaseIndentPattern": "^\\s*(def|class|struct|if|elif|else|while|for|match|case|try|except|finally|with|using)\\b.*(?::\\s*)?$",
+        "decreaseIndentPattern": "^\\s*(else|elif|except|finally|end)\\b.*$"
+    }
 }

@@ -106,6 +106,39 @@ class VM:
                 label = entry.get('handler_label')
                 entry['handler_pc'] = self.labels.get(label)
 
+    # ---------- 默认参数 ----------
+
+    def _resolve_defaults(self, defaults):
+        """把 IR 里的默认值来源解析成真正的值。
+
+        默认参数在 IR 里有两种写法：
+          - 常量（字面量/一元常量，可直接进缓存）；
+          - ('tmp', 临时变量)：非字面量表达式，定义处求值一次（Python 语义）。
+        """
+        if not defaults:
+            return defaults
+        out = {}
+        for k, v in defaults.items():
+            if isinstance(v, tuple) and len(v) == 2 and v[0] == 'tmp':
+                out[k] = self.temps.get(v[1])
+            else:
+                out[k] = v
+        return out
+
+    def _resolve_methods(self, methods):
+        """类的方法表里每个方法的默认值同样要解析。"""
+        if not methods:
+            return methods
+        out = {}
+        for mname, minfo in methods.items():
+            if isinstance(minfo, tuple) and len(minfo) >= 6:
+                code, params, varargs, kwargs, ret, defaults = minfo[:6]
+                out[mname] = (code, params, varargs, kwargs, ret,
+                              self._resolve_defaults(defaults))
+            else:
+                out[mname] = minfo
+        return out
+
     # ---------- 执行循环 ----------
 
     def run(self):
@@ -133,13 +166,13 @@ class VM:
                 continue
             exc_type = entry.get('exc_type')
             if exc_type is not None and not self.interpreter.exc_matches(
-                    e.exc_type, exc_type):
+                    e.exc_type, exc_type, getattr(e, 'cls', None)):
                 continue
             handler = entry.get('handler_pc')
             if handler is None:
                 continue
             if entry.get('exc_name'):
-                self.scope[entry['exc_name']] = Cell(e)
+                self.scope[entry['exc_name']] = Cell(e.binding)
             self.pc = handler
             return True
         return False
@@ -527,6 +560,7 @@ class VM:
         elif kind == 'func':
             _, name, sub_code, params, varargs, kwargs_name, ret_type, \
                 defaults = op
+            defaults = self._resolve_defaults(defaults)
             fn = EclFunction(name, sub_code, params, varargs, kwargs_name,
                              ret_type, self.interpreter, defaults,
                              closure=[self.scope] + self.parent_scope)
@@ -543,12 +577,20 @@ class VM:
         elif kind == 'class':
             _, name, bases, methods = op
             base_classes = []
+            exc_bases = []
             for b in bases:
                 bv = self.get_var(b)
                 if isinstance(bv, EclClass):
                     base_classes.append(bv)
-            cls = EclClass(name, base_classes, methods, self.interpreter)
+                elif getattr(bv, 'exc_type', None):
+                    # 内建异常类型（Exception / ValueError ...）不是 EclClass，
+                    # 但 except 时要能按名字匹配，这里记下名字。
+                    exc_bases.append(b)
+            cls = EclClass(name, base_classes, self._resolve_methods(methods),
+                           self.interpreter, exc_bases)
+            cls.def_scope = [self.scope] + self.parent_scope
             self.scope[name] = Cell(cls)
+
         elif kind == 'new_code':
             _, dest, source = op
             self.temps[dest] = CodeObject(source, self.scope,
@@ -594,6 +636,18 @@ class VM:
             exc = self.temps[src]
             if isinstance(exc, EclException):
                 raise exc
+            if isinstance(exc, EclInstance):
+                # 自定义异常类实例：类型名 = 类名，实例本身留给 except X as e
+                cls = exc.cls
+                msg = ''
+                try:
+                    msg = self.interpreter._builtin_str(exc)
+                except Exception:
+                    msg = cls.name
+                raise EclException(cls.name, msg, value=exc, cls=cls)
+            if isinstance(exc, EclClass):
+                # raise MyErr（抛类本身）：只带类型名
+                raise EclException(exc.name, '', cls=exc)
             if hasattr(exc, 'exc_type'):
                 msg = getattr(exc, 'message', str(exc))
                 raise EclException(exc.exc_type, msg)
@@ -610,10 +664,20 @@ class VM:
                 self.temps[dest] = True
             else:
                 self.temps[dest] = self.interpreter.exc_matches(
-                    self.current_exc.exc_type, type_name)
+                    self.current_exc.exc_type, type_name,
+                    getattr(self.current_exc, 'cls', None))
         elif kind == 'store_exc':
             _, name = op
-            self.set_var(name, self.current_exc)
+            if self.current_exc is None:
+                self.set_var(name, None)
+            else:
+                self.set_var(name, self.current_exc.binding)
+        elif kind == 'exc_init':
+            # 基类内建异常的 __init__（super().__init__(msg) 写法）
+            _, dest, self_src, msg_src = op
+            msg = self.temps[msg_src] if msg_src else None
+            self.interpreter.exc_base_init(self.temps[self_src], msg)
+            self.temps[dest] = None
         # ---------- match ----------
         elif kind == 'match_eq':
             _, dest, src, pat = op

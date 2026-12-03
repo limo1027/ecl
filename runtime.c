@@ -281,18 +281,37 @@ static int build_decimal(char* out, const int* digits, int n, int exp10,
 }
 
 static int dtoa(double f, char* buf) {
-    if (!load_ucrt()) return dtoa_fallback(f, buf);    if (f != f) { buf[0] = 'n'; buf[1] = 'a'; buf[2] = 'n'; buf[3] = 0; return 3; }
-    if (f == 0.0) {
+    if (!load_ucrt()) return dtoa_fallback(f, buf);
+
+    // ---- 非有限值：inf / nan ----
+    uint64_t bits = double_bits(f);
+    if ((bits >> 52) == 0x7FF) {
         int n = 0;
-        if (double_bits(f) != 0) buf[n++] = '-';
-        buf[n++] = '0'; buf[n++] = '.'; buf[n++] = '0'; buf[n] = 0;
+        if (bits == 0xFFF0000000000000ULL) buf[n++] = '-';
+        if (bits != 0x7FF0000000000000ULL && bits != 0xFFF0000000000000ULL) {
+            buf[n++]='n'; buf[n++]='a'; buf[n++]='n';
+        } else {
+            buf[n++]='i'; buf[n++]='n'; buf[n++]='f';
+        }
+        buf[n] = 0;
         return n;
     }
+
+    // ---- 零 ----
+    if (f == 0.0) {
+        int n = 0;
+        if (bits != 0) buf[n++] = '-';   // -0.0
+        buf[n++]='0'; buf[n++]='.'; buf[n++]='0';
+        buf[n] = 0;
+        return n;
+    }
+
     char s17[64];
     s17[0] = 0;
     g_gcvt(f, 17, s17);
     if (!s17[0]) return dtoa_fallback(f, buf);
-    // 解析成 digits + 10 的指数
+
+    // ---- 解析 gcvt 输出 ----
     int neg = 0, nd = 0, decpos = -1, eexp = 0, has_exp = 0;
     int digs[36];
     const char* p = s17;
@@ -301,7 +320,8 @@ static int dtoa(double f, char* buf) {
         if (*p == '.') { decpos = nd; continue; }
         if (*p >= '0' && *p <= '9') {
             if (nd < 34) digs[nd++] = *p - '0';
-        } else if (*p == 'e' || *p == 'E') {
+        }
+        else if (*p == 'e' || *p == 'E') {
             has_exp = 1;
             p++;
             int esign = 1;
@@ -313,9 +333,10 @@ static int dtoa(double f, char* buf) {
             break;
         }
     }
-    if (has_exp || nd == 0) return dtoa_fallback(f, buf);
+    if (nd == 0) return dtoa_fallback(f, buf);
     if (decpos < 0) decpos = nd;
-    // 去掉前导 0（"0.3" 这类），同时修正指数
+
+    // ---- 去前导 0，修正指数 ----
     int zeros = 0;
     while (zeros < nd && digs[zeros] == 0) zeros++;
     if (zeros > 0) {
@@ -323,7 +344,10 @@ static int dtoa(double f, char* buf) {
         nd -= zeros;
     }
     if (nd == 0) return dtoa_fallback(f, buf);
-    int e10 = decpos - zeros - nd;
+
+    int e10 = decpos - zeros - nd + eexp;   // eexp 并入统一指数
+
+    // ---- 最短 round-trip 搜索：小数和科学计数法共用 ----
     for (int k = 1; k <= 17 && k <= nd; k++) {
         int rd[34];
         for (int i = 0; i < k; i++) rd[i] = digs[i];
@@ -333,17 +357,100 @@ static int dtoa(double f, char* buf) {
             else { rd[i]++; carry = 0; }
         }
         int expk = e10 + nd - k + (carry ? 1 : 0);
-        if (carry) { rd[0] = 1; for (int i = 1; i < k; i++) rd[i] = 0; }
+        if (carry) {
+            rd[0] = 1;
+            for (int i = 1; i < k; i++) rd[i] = 0;
+        }
+
+        // 渲染候选字符串：has_exp 用科学计数法，否则用普通小数
         char cand[64];
-        build_decimal(cand, rd, k, expk, neg);
+        int c = 0;
+        if (has_exp) {
+            // d.ddd e exp 形式，如 1e+30、1.5e+20
+            if (neg) cand[c++] = '-';
+            cand[c++] = (char)('0' + rd[0]);
+            if (k > 1) {
+                cand[c++] = '.';
+                for (int i = 1; i < k; i++) cand[c++] = (char)('0' + rd[i]);
+            }
+            cand[c++] = 'e';
+            int e = expk;
+            if (e < 0) { cand[c++] = '-'; e = -e; }
+            else cand[c++] = '+';
+            char tmp[4]; int tn = 0;
+            if (e == 0) tmp[tn++] = '0';
+            while (e > 0) { tmp[tn++] = (char)('0' + e % 10); e /= 10; }
+            while (tn > 0) cand[c++] = tmp[--tn];
+            cand[c] = 0;
+        } else {
+            // 复用原来的 build_decimal 逻辑（内联）
+            if (neg) cand[c++] = '-';
+            int pos = k + expk;   // 小数点位置
+            if (pos <= 0) {
+                cand[c++] = '0';
+                cand[c++] = '.';
+                for (int i = 0; i < -pos; i++) cand[c++] = '0';
+                for (int i = 0; i < k; i++) cand[c++] = (char)('0' + rd[i]);
+            } else if (pos >= k) {
+                for (int i = 0; i < k; i++) cand[c++] = (char)('0' + rd[i]);
+                for (int i = 0; i < pos - k; i++) cand[c++] = '0';
+                cand[c++] = '.';
+                cand[c++] = '0';
+            } else {
+                for (int i = 0; i < pos; i++) cand[c++] = (char)('0' + rd[i]);
+                cand[c++] = '.';
+                for (int i = pos; i < k; i++) cand[c++] = (char)('0' + rd[i]);
+            }
+            cand[c] = 0;
+        }
+
         if (double_bits(g_strtod(cand, 0)) == double_bits(f)) {
-            int n = (int)my_strlen(cand);
-            for (int i = 0; i <= n; i++) buf[i] = cand[i];
-            return n;
+            for (int i = 0; i <= c; i++) buf[i] = cand[i];
+            return c;
         }
     }
-    return dtoa_fallback(f, buf);
+
+    // 兜底：17 位全量（带指数时用科学计数法，一定能 round-trip）
+    {
+        char cand[64];
+        int c = 0;
+        if (has_exp) {
+            if (neg) cand[c++] = '-';
+            cand[c++] = (char)('0' + digs[0]);
+            if (nd > 1) {
+                cand[c++] = '.';
+                for (int i = 1; i < nd; i++) cand[c++] = (char)('0' + digs[i]);
+            }
+            cand[c++] = 'e';
+            int e = e10 + nd - 1;
+            if (e < 0) { cand[c++] = '-'; e = -e; }
+            else cand[c++] = '+';
+            char tmp[4]; int tn = 0;
+            while (e > 0) { tmp[tn++] = (char)('0' + e % 10); e /= 10; }
+            while (tn > 0) cand[c++] = tmp[--tn];
+        } else {
+            int pos = nd + e10;
+            if (neg) cand[c++] = '-';
+            if (pos <= 0) {
+                cand[c++]='0'; cand[c++]='.';
+                for (int i = 0; i < -pos; i++) cand[c++] = '0';
+            }
+            for (int i = 0; i < nd; i++) cand[c++] = (char)('0' + digs[i]);
+            if (pos > 0 && pos < nd) {
+                // 把小数点插回 pos 处
+                for (int i = c - 1; i >= (neg ? 1 : 0) + pos; i--) cand[i + 1] = cand[i];
+                cand[(neg ? 1 : 0) + pos] = '.';
+                c++;
+            } else {
+                cand[c++]='.'; cand[c++]='0';
+            }
+        }
+        cand[c] = 0;
+        for (int i = 0; i <= c; i++) buf[i] = cand[i];
+        return c;
+    }
 }
+
 static char* my_dtoa(double f) {
     char buf[64]; int n = dtoa(f, buf); buf[n] = 0;
     return my_strdup(buf);

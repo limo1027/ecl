@@ -610,7 +610,7 @@ def compile_aot(content, source_path, args, remove_output=None):
         source_path=source_path,
         used_cache=getattr(args, 'used_cache', False))
 
-    gen = AsmGenerator(ir, target=args.target)
+    gen = AsmGenerator(ir, target=args.target, asm=not args.no_asm)
     asm = gen.generate()
 
     if args.output:
@@ -810,6 +810,8 @@ def build_parser():
                            default=None,
                            help='MSVC 工具链目录（ml64.exe / cl.exe / link.exe），'
                                 '默认自动探测')
+    p_compile.add_argument('--no-asm', action='store_true',
+                           help='打开后禁用编译期的__asm__函数')
     p_compile.add_argument('--no-crt', action='store_true',
                            help='兼容旧参数（runtime.c 始终按无 CRT 方式编译/链接）')
     p_compile.add_argument('--remove-output', action='store_true',

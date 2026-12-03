@@ -31,6 +31,10 @@ class CheckError(Exception):
             super().__init__(message)
 
 
+class NotAllowError(Exception):
+    pass
+
+
 class ParseError(Exception):
     def __init__(self, message, line, col):
         self.message = message

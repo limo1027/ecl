@@ -11,11 +11,11 @@
                 明确 import 扁平命名约定（模块名_成员名，无点号）。
   - 2026-11-26: @@ 新增 __asm__ 编译期内联路由（AOT）；
                 __exec__ 契约改为返回 none（代码直接执行，副作用为输出）。
-  - 2026-12-26: 明确下标访问语义：越界抛 IndexError、缺 key 抛 KeyError、
+  - 2026-11-26: 明确下标访问语义：越界抛 IndexError、缺 key 抛 KeyError、
                 不可下标抛 TypeError（解释器与 AOT 一致）。
-  - 2026-12-27: 默认参数支持任意表达式（定义处求值一次）；
+  - 2026-11-27: 默认参数支持任意表达式（定义处求值一次）；
                 新增大写 None 作为 none 的别名。
-  - 2026-12-28: 支持自定义异常类（class X(Exception) 可 raise，
+  - 2026-11-28: 支持自定义异常类（class X(Exception) 可 raise，
                 except 按类名/ECL 基类链/内建异常基类名匹配）。
 
 ================================================================
@@ -799,6 +799,7 @@ python main.py compile test.ecl --target dll    # 生成 .dll
    - unknown 表示未定义就使用的变量，不能作为右值或返回值。
    - x <- null / x <- unknown / return null / return unknown 都是错误。
 4. 未定义变量:
+   - 使用声明但是未定义的变量会得到 null 值
    - 使用未声明的变量会得到 unknown 值，并产生编译期警告。
    - print(unknown) 输出 "unknown"。
    - type(unknown) 返回 "unknown"。

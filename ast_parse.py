@@ -434,22 +434,32 @@ class Parser:
             name = name_tok.value
             self.expect('SYMBOL', '(')
             params = []
+            defaults = {}
             while not self.match('SYMBOL', ')'):
                 nxt = self.current()
                 type_ = None
                 # 参数可以带类型: int x
-                if nxt and (nxt.type in ('IDENTIFIER', 'TYPE')
-                            or (nxt.type == 'KEYWORD'
-                                and nxt.value in BUILTIN_TYPES)):
+                if nxt and (nxt.type in ('IDENTIFIER', 'TYPE') or
+                            (nxt.type == 'KEYWORD' and nxt.value in BUILTIN_TYPES)):
                     type_ = self.advance().value
-                if self.match('IDENTIFIER'):
-                    pname_tok_value = self.expect('IDENTIFIER').value
-                    ptype = type_
+                    if self.match('IDENTIFIER'):
+                        pname_tok_value = self.expect('IDENTIFIER').value
+                        ptype = type_
+                    else:
+                        pname_tok_value = type_
+                        ptype = None
                 else:
-                    pname_tok_value = type_
+                    # 无类型裸参数名: f(x, base = 1)
+                    pname_tok_value = self.expect('IDENTIFIER').value
                     ptype = None
+                # 默认值: int base = g + 1
+                default = None
+                if self.match('SYMBOL', '='):
+                    self.advance()
+                    default = self.parse_expr()
+                    defaults[pname_tok_value] = default
                 params.append({'name': pname_tok_value,
-                              'type': ptype, 'default': None})
+                              'type': ptype, 'default': default})
                 if self.match('SYMBOL', ','):
                     self.advance()
                 else:
@@ -471,7 +481,7 @@ class Parser:
             self.advance()
 
             body_expr = self.parse_expr()
-            # ★ 关键修复：单行函数体是返回值，不是普通表达式语句
+            # 单行函数体是返回值，不是普通表达式语句
             body_stmt = ReturnStmt(
                 body_expr, line=body_expr.line, col=body_expr.col)
 
@@ -482,7 +492,7 @@ class Parser:
                 varargs_type=None,
                 kwargs=None,
                 kwargs_type=None,
-                defaults={},
+                defaults=defaults,
                 body=[body_stmt],
                 is_single_line=True,
                 return_type=return_type,

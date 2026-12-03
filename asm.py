@@ -1,6 +1,7 @@
 from decimal import Decimal
 from class_and_vars import I64, WStr, NULL
 from interpreter import Interpreter
+import sys
 
 
 class AsmGenerator:
@@ -17,7 +18,7 @@ class AsmGenerator:
         '__lt__': 'lt', '__gt__': 'gt', '__le__': 'le', '__ge__': 'ge',
     }
 
-    def __init__(self, ir, target='exe'):
+    def __init__(self, ir, target='exe', asm=True):
         self.ir = ir
         self.target = target
         self.lines = []
@@ -46,6 +47,7 @@ class AsmGenerator:
         # 实现了 __asm__ 的类名（编译期内联，不生成运行期方法）
         self.asm_classes = set()
         self._asm_interp = None
+        self.asm = asm
 
     def alloc_raw(self, name, size):
         if name not in self.temp_offset:
@@ -596,9 +598,9 @@ class AsmGenerator:
         return f"func_{cls_name}__asm__"
 
     def _asm_interpolator(self):
-        """编译期求值用的解释器（不加载 DLL，纯 ECL 求值）。"""
+        """编译期求值用的解释器（加载 DLL，纯 ECL 求值）。"""
         if self._asm_interp is None:
-            self._asm_interp = Interpreter(allow_dll=False)
+            self._asm_interp = Interpreter(allow_dll=True)
         return self._asm_interp
 
     def eval_asm_method(self, op):
@@ -608,6 +610,9 @@ class AsmGenerator:
         方法体在空环境里跑一次（没有 self、没有实参），只能依赖编译期常量；
         它的副作用（print 等）在编译期体现。
         """
+        if not self.asm:
+            print("编译asm错误: 不允许在用了--no-asm的情况下用__asm__魔法方法", file=sys.stderr)
+            sys.exit(1)
         cls_name, mname, sub_code = op[1], op[2], op[3]
         try:
             value = self._asm_interpolator().run_ops(sub_code)

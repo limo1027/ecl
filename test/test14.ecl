@@ -170,14 +170,14 @@ class MyBad(Exception):
 end
 
 hit <- false
-code <- 0
+code_ <- 0
 try:
     raise MyBad(42)
 except MyBad as e:
     hit <- true
-    code <- e.code
+    code_ <- e.code
 end
-check("默认参数 + 自定义异常", hit and code == 42)
+check("默认参数 + 自定义异常", hit and code_ == 42)
 
 # 无参构造的异常类也能 raise
 hit <- false

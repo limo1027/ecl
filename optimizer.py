@@ -78,7 +78,7 @@ class Optimizer:
                 continue
 
             elif kind in math_ops or kind in cmp_ops:
-                _, dest, left, right = op
+                _, dest, left, right = op[0:4]
                 if left in const_map and right in const_map:
                     try:
                         if kind in math_ops:

@@ -1705,7 +1705,7 @@ class AsmGenerator:
         self.emit(" call runtime_func_captures")
 
     def gen_call(self, op):
-        _, dest, func_src, args, kwargs = op
+        _, dest, func_src, args, kwargs = op[0:5]
         func_name = self.temp_var_name.get(func_src)
         if isinstance(func_name, str) and func_name in self.BUILTIN_CALLS \
                 and not kwargs:
@@ -2124,7 +2124,7 @@ class AsmGenerator:
             f"    call runtime_call_spread")
 
     def gen_builtin_call(self, op):
-        _, dest, name, args, kwargs = op
+        _, dest, name, args, kwargs = op[0:5]
         offd = self.alloc_temp(dest)
         if args:
             args_off = self.alloc_raw(f"__bargs_{offd}", len(args) * 8)
@@ -2230,7 +2230,7 @@ class AsmGenerator:
         self.emit(f"    lea {reg}, [rbp{off}]")
 
     def gen_get_attr(self, op):
-        _, dest, obj, name = op
+        _, dest, obj, name = op[0:4]
         offd = self.alloc_temp(dest)
         offo = self.alloc_temp(obj)
         nlabel = self.get_string_label(name)

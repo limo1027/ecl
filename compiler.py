@@ -39,7 +39,23 @@ _NO_CONST = object()
 
 
 class Compiler:
-    """AST -> 三地址码 IR"""
+    # 运行期可能抛错的指令：emit 时自动尾缀 (line, col)
+    THROWABLE_OPS = {
+        # 调用
+        'call', 'call_spread', 'builtin_call',
+        # 属性 / 下标（AttributeError / KeyError / IndexError）
+        'get_attr', 'get_attr_opt', 'set_attr',
+        'get_item', 'set_item',
+        # 算术（ZeroDivisionError 等）
+        'div', 'floordiv', 'mod',
+        # 类型转换 / 长度检查
+        'convert_type', 'expect_len', 'to_bi', 'to_tuple',
+        # 异常
+        'raise', 'raise_error', 'reraise', 'exc_match',
+        # 解包 / 迭代 / 其他运行期可失败
+        'unpack_assign', 'iter_list', 'new_range',
+        'with_enter', 'with_begin', 'asm_call', 'dll_import',
+    }
 
     # 内建异常类型名：类可以继承它们，方法里也能写 Exception.__init__(msg)
     EXC_BASE_NAMES = {
@@ -127,6 +143,7 @@ class Compiler:
         self.force_globals = {}
         # 本函数的 last.x 映射到上层函数的捕获槽
         self.last_name_map = {}
+        self._pos_stack = []
 
     # ---------- 工具 ----------
 
@@ -250,6 +267,9 @@ class Compiler:
         self.emit('global_set', name, val)
 
     def emit(self, *instr):
+        if instr and instr[0] in self.THROWABLE_OPS:
+            line, col = self._pos_stack[-1] if self._pos_stack else (0, 0)
+            instr = instr + (line, col)
         self.code.append(instr)
 
     def emit_label(self, name):
@@ -463,138 +483,148 @@ class Compiler:
             del self.using_stack[saved:]
 
     def compile_stmt(self, stmt):
-        if self.int_mode:
-            return self.compile_stmt_int(stmt)
-
-        if isinstance(stmt, ExprStmt):
-            self.compile_expr(stmt.expr)
-            return
-        if isinstance(stmt, DefineStmt):
-            return self.compile_define(stmt)
-        if isinstance(stmt, FuncDefStmt):
-            return self.compile_func_def(stmt)
-        if isinstance(stmt, ClassDefStmt):
-            return self.compile_class_def(stmt)
-        if isinstance(stmt, IfStmt):
-            return self.compile_if(stmt)
-        if isinstance(stmt, WhileStmt):
-            return self.compile_while(stmt)
-        if isinstance(stmt, ForStmt):
-            return self.compile_for(stmt)
-        if isinstance(stmt, ReturnStmt):
-            self._emit_aot_cleanup(None)
-            if stmt.value is not None:
-                src = self.compile_expr(stmt.value)
-                self.emit('return', src)
-            else:
-                self.emit('return_none')
-            return
-        if isinstance(stmt, BreakStmt):
-            if self.break_label is None:
-                raise CompileError("'break' 必须在循环内使用", stmt)
-            self._emit_aot_cleanup(self.break_depth)
-            self.emit('goto', self.break_label)
-            return
-        if isinstance(stmt, ContinueStmt):
-            if self.continue_label is None:
-                raise CompileError("'continue' 必须在循环内使用", stmt)
-            self._emit_aot_cleanup(self.break_depth)
-            self.emit('goto', self.continue_label)
-            return
-        if isinstance(stmt, GotoStmt):
-            self._emit_aot_cleanup(None)
-            self.emit('goto', f"label_{stmt.label}")
-            return
-        if isinstance(stmt, LabelStmt):
-            self.emit_label(f"label_{stmt.name}")
-            return
-        if isinstance(stmt, TryStmt):
-            return self.compile_try(stmt)
-        if isinstance(stmt, RaiseStmt):
-            src = self.compile_expr(stmt.exception)
-            self.emit('raise', src)
-            return
-        if isinstance(stmt, CompoundStmt):
-            for s in stmt.stmts:
-                self.compile_stmt(s)
-            return
-        if isinstance(stmt, StructDefStmt):
-            # 程序开头已经统一登记，这里不重复生成
-            return
-        if isinstance(stmt, DllImportStmt):
-            descs = []
-            for f in stmt.funcs:
-                descs.append((
-                    f.name,
-                    [(p['name'], p.get('type'), p.get('modifier'))
-                     for p in f.params],
-                    f.return_type))
-            self.emit('dll_import', stmt.path, descs)
-            return
-        if isinstance(stmt, UnpackAssignStmt):
-            return self.compile_unpack_assign(stmt)
-        if isinstance(stmt, MatchStmt):
-            return self.compile_match(stmt)
-        if isinstance(stmt, WithStmt):
-            return self.compile_with(stmt)
-        if isinstance(stmt, UsingStmt):
-            raise CompileError("using 只能在语句块中使用", stmt)
-        if isinstance(stmt, ImportStmt):
-            return
-        raise NotImplementedError(f"未实现的语句: {type(stmt).__name__}")
+        self._pos_stack.append(
+            (getattr(stmt, 'line', 0), getattr(stmt, 'col', 0)))
+        try:
+            if self.int_mode:
+                return self.compile_stmt_int(stmt)
+            if isinstance(stmt, ExprStmt):
+                self.compile_expr(stmt.expr)
+                return
+            if isinstance(stmt, DefineStmt):
+                return self.compile_define(stmt)
+            if isinstance(stmt, FuncDefStmt):
+                return self.compile_func_def(stmt)
+            if isinstance(stmt, ClassDefStmt):
+                return self.compile_class_def(stmt)
+            if isinstance(stmt, IfStmt):
+                return self.compile_if(stmt)
+            if isinstance(stmt, WhileStmt):
+                return self.compile_while(stmt)
+            if isinstance(stmt, ForStmt):
+                return self.compile_for(stmt)
+            if isinstance(stmt, ReturnStmt):
+                self._emit_aot_cleanup(None)
+                if stmt.value is not None:
+                    src = self.compile_expr(stmt.value)
+                    self.emit('return', src)
+                else:
+                    self.emit('return_none')
+                return
+            if isinstance(stmt, BreakStmt):
+                if self.break_label is None:
+                    raise CompileError("'break' 必须在循环内使用", stmt)
+                self._emit_aot_cleanup(self.break_depth)
+                self.emit('goto', self.break_label)
+                return
+            if isinstance(stmt, ContinueStmt):
+                if self.continue_label is None:
+                    raise CompileError("'continue' 必须在循环内使用", stmt)
+                self._emit_aot_cleanup(self.break_depth)
+                self.emit('goto', self.continue_label)
+                return
+            if isinstance(stmt, GotoStmt):
+                self._emit_aot_cleanup(None)
+                self.emit('goto', f"label_{stmt.label}")
+                return
+            if isinstance(stmt, LabelStmt):
+                self.emit_label(f"label_{stmt.name}")
+                return
+            if isinstance(stmt, TryStmt):
+                return self.compile_try(stmt)
+            if isinstance(stmt, RaiseStmt):
+                src = self.compile_expr(stmt.exception)
+                self.emit('raise', src)
+                return
+            if isinstance(stmt, CompoundStmt):
+                for s in stmt.stmts:
+                    self.compile_stmt(s)
+                return
+            if isinstance(stmt, StructDefStmt):
+                # 程序开头已经统一登记，这里不重复生成
+                return
+            if isinstance(stmt, DllImportStmt):
+                descs = []
+                for f in stmt.funcs:
+                    descs.append((
+                        f.name,
+                        [(p['name'], p.get('type'), p.get('modifier'))
+                         for p in f.params],
+                        f.return_type))
+                self.emit('dll_import', stmt.path, descs)
+                return
+            if isinstance(stmt, UnpackAssignStmt):
+                return self.compile_unpack_assign(stmt)
+            if isinstance(stmt, MatchStmt):
+                return self.compile_match(stmt)
+            if isinstance(stmt, WithStmt):
+                return self.compile_with(stmt)
+            if isinstance(stmt, UsingStmt):
+                raise CompileError("using 只能在语句块中使用", stmt)
+            if isinstance(stmt, ImportStmt):
+                return
+            raise NotImplementedError(f"未实现的语句: {type(stmt).__name__}")
+        finally:
+            self._pos_stack.pop()
 
     def compile_stmt_int(self, stmt):
-        if isinstance(stmt, ReturnStmt):
-            if stmt.value is not None:
-                src = self.compile_expr_int(stmt.value)
-                self.emit('int_ret', src)
-            else:
-                self.emit('int_ret_zero')
-            return
-        if isinstance(stmt, DefineStmt):
-            if stmt.value is not None:
-                src = self.compile_expr_int(stmt.value)
-            else:
-                src = ('imm', 0)
-            self.emit('int_store_var', stmt.name, src)
-            return
-        if isinstance(stmt, IfStmt):
-            end_label = self.new_label()
-            cond = self.compile_expr_int(stmt.condition)
-            next_label = self.new_label()
-            self.emit('int_jz', cond, next_label)
-            for s in stmt.body:
-                self.compile_stmt_int(s)
-            self.emit('goto', end_label)
-            self.emit_label(next_label)
-            for ec, eb in stmt.elifs:
-                cond = self.compile_expr_int(ec)
+        self._pos_stack.append(
+            (getattr(stmt, 'line', 0), getattr(stmt, 'col', 0)))
+        try:
+            if isinstance(stmt, ReturnStmt):
+                if stmt.value is not None:
+                    src = self.compile_expr_int(stmt.value)
+                    self.emit('int_ret', src)
+                else:
+                    self.emit('int_ret_zero')
+                return
+            if isinstance(stmt, DefineStmt):
+                if stmt.value is not None:
+                    src = self.compile_expr_int(stmt.value)
+                else:
+                    src = ('imm', 0)
+                self.emit('int_store_var', stmt.name, src)
+                return
+            if isinstance(stmt, IfStmt):
+                end_label = self.new_label()
+                cond = self.compile_expr_int(stmt.condition)
                 next_label = self.new_label()
                 self.emit('int_jz', cond, next_label)
-                for s in eb:
+                for s in stmt.body:
                     self.compile_stmt_int(s)
                 self.emit('goto', end_label)
                 self.emit_label(next_label)
-            if stmt.else_body:
-                for s in stmt.else_body:
+                for ec, eb in stmt.elifs:
+                    cond = self.compile_expr_int(ec)
+                    next_label = self.new_label()
+                    self.emit('int_jz', cond, next_label)
+                    for s in eb:
+                        self.compile_stmt_int(s)
+                    self.emit('goto', end_label)
+                    self.emit_label(next_label)
+                if stmt.else_body:
+                    for s in stmt.else_body:
+                        self.compile_stmt_int(s)
+                self.emit_label(end_label)
+                return
+            if isinstance(stmt, WhileStmt):
+                start_label = self.new_label()
+                end_label = self.new_label()
+                self.emit_label(start_label)
+                cond = self.compile_expr_int(stmt.condition)
+                self.emit('int_jz', cond, end_label)
+                for s in stmt.body:
                     self.compile_stmt_int(s)
-            self.emit_label(end_label)
-            return
-        if isinstance(stmt, WhileStmt):
-            start_label = self.new_label()
-            end_label = self.new_label()
-            self.emit_label(start_label)
-            cond = self.compile_expr_int(stmt.condition)
-            self.emit('int_jz', cond, end_label)
-            for s in stmt.body:
-                self.compile_stmt_int(s)
-            self.emit('goto', start_label)
-            self.emit_label(end_label)
-            return
-        if isinstance(stmt, ExprStmt):
-            self.compile_expr_int(stmt.expr)
-            return
-        raise NotImplementedError(f"int_mode 不支持的语句: {type(stmt).__name__}")
+                self.emit('goto', start_label)
+                self.emit_label(end_label)
+                return
+            if isinstance(stmt, ExprStmt):
+                self.compile_expr_int(stmt.expr)
+                return
+            raise NotImplementedError(
+                f"int_mode 不支持的语句: {type(stmt).__name__}")
+        finally:
+            self._pos_stack.pop()
 
     # ---------- 定义 ----------
 
@@ -1623,351 +1653,341 @@ class Compiler:
         return t
 
     def compile_expr(self, expr):
-        # @@X(code)：X 有 __asm__ → 编译期内联（asm_call）；否则脱糖为
-        # X().__exec__(code)（旧语义，纯语法糖）。
-        if isinstance(expr, ExternalExec):
-            if expr.class_name in self.classes_with_asm:
-                return self.compile_external_asm(expr)
-            return self.compile_expr(expr.desugar())
-
-        if isinstance(expr, Literal):
-            v = expr.value
-            t = self.new_temp(self._infer_literal_type(v))
-            self.emit('const', t, v)
-            return t
-
-        if isinstance(expr, Variable):
-            return self.compile_variable(expr.name)
-
-        if isinstance(expr, Binary):
-            return self.compile_binary(expr)
-
-        if isinstance(expr, Unary):
-            src = self.compile_expr(expr.right)
-            src_type = self.get_type(src)
-            t = self.new_temp(src_type)
-            if expr.op in ('-', '~'):
-                method = '__neg__' if expr.op == '-' else '__invert__'
-                native = 'neg' if expr.op == '-' else 'invert'
+        self._pos_stack.append(
+            (getattr(expr, 'line', 0), getattr(expr, 'col', 0)))
+        try:
+            # @@X(code)：X 有 __asm__ → 编译期内联（asm_call）；否则脱糖为
+            # X().__exec__(code)（旧语义，纯语法糖）。
+            if isinstance(expr, ExternalExec):
+                if expr.class_name in self.classes_with_asm:
+                    return self.compile_external_asm(expr)
+                return self.compile_expr(expr.desugar())
+            if isinstance(expr, Literal):
+                v = expr.value
+                t = self.new_temp(self._infer_literal_type(v))
+                self.emit('const', t, v)
+                return t
+            if isinstance(expr, Variable):
+                return self.compile_variable(expr.name)
+            if isinstance(expr, Binary):
+                return self.compile_binary(expr)
+            if isinstance(expr, Unary):
+                src = self.compile_expr(expr.right)
+                src_type = self.get_type(src)
+                t = self.new_temp(src_type)
+                if expr.op in ('-', '~'):
+                    method = '__neg__' if expr.op == '-' else '__invert__'
+                    native = 'neg' if expr.op == '-' else 'invert'
+                    m = self.new_temp()
+                    self.emit('get_attr', m, src, method)
+                    no_m = self.new_label()
+                    end_label = self.new_label()
+                    self.emit('jz', m, no_m)
+                    r = self.new_temp()
+                    self.emit('call', r, m, [], {})
+                    self.emit('jni', r, no_m)
+                    self.emit('assign', t, r)
+                    self.emit('goto', end_label)
+                    self.emit_label(no_m)
+                    self.emit(native, t, src)
+                    self.emit_label(end_label)
+                elif expr.op in ('!', 'not'):
+                    self.emit('not', t, src)
+                else:
+                    raise CompileError(f"未知一元运算符: {expr.op}", expr)
+                return t
+            if isinstance(expr, IsCheck):
+                src = self.compile_expr(expr.value)
+                t = self.new_temp('bool')
+                self.emit('is_type', t, src, expr.type_name)
+                if expr.negate:
+                    n = self.new_temp('bool')
+                    self.emit('not', n, t)
+                    return n
+                return t
+            if isinstance(expr, Assign):
+                val = self.compile_expr(expr.value)
+                val_type = self.get_type(val)
+                if isinstance(expr.name, Variable):
+                    name = expr.name.name
+                    self._mark_assigned(name)
+                    known = (name in self.var_types
+                             or name in self.bound_names
+                             or name in self.func_names
+                             or name in self.known_classes
+                             or name in ('global', 'last'))
+                    if not known and self.using_stack:
+                        # using obj 下的写操作 == obj.name <- value
+                        self.emit('set_attr', self.using_stack[-1], name, val)
+                        return val
+                    if self.aot_mode and name in self.force_globals:
+                        self._emit_global_set(self.force_globals[name], val)
+                        if val_type:
+                            self.var_types[name] = val_type
+                        return val
+                    target = self.var_types.get(name)
+                    if target:
+                        val = self._maybe_convert(val, target)
+                    self.emit('store', name, val)
+                    if val_type:
+                        self.var_types[name] = val_type
+                elif isinstance(expr.name, Attribute):
+                    if self.aot_mode and isinstance(expr.name.obj, Variable) \
+                            and expr.name.obj.name == 'global':
+                        self.emit('global_set', expr.name.attr, val)
+                        return val
+                    if self.aot_mode and isinstance(expr.name.obj, Variable) \
+                            and expr.name.obj.name == 'last':
+                        self.emit('global_set',
+                                  self.last_name_map.get(
+                                      expr.name.attr, expr.name.attr),
+                                  val)
+                        return val
+                    obj = self.compile_expr(expr.name.obj)
+                    self.emit('set_attr', obj, expr.name.attr, val)
+                elif isinstance(expr.name, Subscript):
+                    obj_src = self.compile_expr(expr.name.obj)
+                    idx_src = self.compile_expr(expr.name.index)
+                    self.emit('set_item', obj_src, idx_src, val)
+                return val
+            if isinstance(expr, Call):
+                if (isinstance(expr.func, Variable)
+                        and expr.func.name == 'code'
+                        and len(expr.args) == 1
+                        and not expr.kwargs
+                        and not isinstance(expr.args[0], Starred)
+                        and isinstance(expr.args[0], Literal)
+                        and isinstance(expr.args[0].value, str)):
+                    if self.aot_mode:
+                        return self._compile_code_object(expr.args[0].value)
+                    src = expr.args[0].value
+                    t = self.new_temp('code')
+                    self.emit('new_code', t, src)
+                    return t
+                if (isinstance(expr.func, Variable)
+                        and expr.func.name == 'code'
+                        and len(expr.args) == 1
+                        and not expr.kwargs
+                        and not isinstance(expr.args[0], Starred)
+                        and not (isinstance(expr.args[0], Literal)
+                                 and isinstance(expr.args[0].value, str))):
+                    if self.aot_mode:
+                        arg = self.compile_expr(expr.args[0])
+                        t = self.new_temp('code')
+                        self.emit('builtin_call', t, 'code', [arg], {})
+                        return t
+                    arg = self.compile_expr(expr.args[0])
+                    t = self.new_temp('code')
+                    self.emit('new_code_var', t, arg)
+                    return t
+                has_spread = any(isinstance(a, Starred) for a in expr.args)
+                # 基类内建异常的 __init__：Python 里 super().__init__(msg) 的写法。
+                # ECL 没有 args 元组，就记到实例的隐藏属性 __exc_text__ 上，
+                # 类没定义 __str__ 时用它当 str(实例) 的结果。
+                if (isinstance(expr.func, Attribute)
+                        and isinstance(expr.func.obj, Variable)
+                        and expr.func.attr == '__init__'
+                        and expr.func.obj.name in self.base_names
+                        and expr.func.obj.name in self.EXC_BASE_NAMES
+                        and expr.func.obj.name not in self.known_classes
+                        and len(expr.args) <= 1
+                        and not expr.kwargs
+                        and not has_spread):
+                    self_t = self.compile_variable('self')
+                    arg_t = self.compile_expr(
+                        expr.args[0]) if expr.args else None
+                    t = self.new_temp('none')
+                    self.emit('exc_init', t, self_t, arg_t)
+                    return t
+                ret_type = self._call_ret_type(expr.func)
+                if has_spread:
+                    pos = self.new_temp('list')
+                    self.emit('new_list', pos)
+                    for a in expr.args:
+                        if isinstance(a, Starred):
+                            src = self.compile_expr(a.value)
+                            if a.double:
+                                continue
+                            self.emit('list_extend', pos, src)
+                        else:
+                            self.emit('list_append', pos, self.compile_expr(a))
+                    kwd = self.new_temp('dict')
+                    self.emit('new_dict', kwd)
+                    for k, v in expr.kwargs:
+                        self.emit('dict_set', kwd, self._const_str(
+                            k), self.compile_expr(v))
+                    for a in expr.args:
+                        if isinstance(a, Starred) and a.double:
+                            self.emit('dict_update_strict', kwd,
+                                      self.compile_expr(a.value))
+                    func = self.compile_expr(expr.func)
+                    t = self.new_temp(ret_type)
+                    self.emit('call_spread', t, func, pos, kwd)
+                    return t
+                fname = expr.func.name if isinstance(
+                    expr.func, Variable) else None
+                if fname in self.known_structs and not expr.args and not expr.kwargs:
+                    t = self.new_temp(fname)
+                    self.emit('struct_new', t, fname)
+                    return t
+                if fname == 'sizeof' and len(expr.args) == 1:
+                    arg = expr.args[0]
+                    if isinstance(arg, Variable) and arg.name in self.struct_layouts:
+                        size = self.struct_layouts[arg.name]['size']
+                        t = self.new_temp('int')
+                        self.emit('const', t, size)
+                        return t
+                if fname in self.BUILTIN_CALLS and not expr.kwargs:
+                    # 先统一求值所有实参，保证任何内建调用路径上 args 都有定义
+                    args = [self.compile_expr(a) for a in expr.args]
+                    if fname == 'free':
+                        t = self.new_temp('null')
+                        if len(args) == 1:
+                            target = expr.args[0]
+                            if isinstance(target, Variable):
+                                self.emit('free_var', t, target.name)
+                                return t
+                            if isinstance(target, Subscript):
+                                cont = self.compile_expr(target.obj)
+                                idx = self.compile_expr(target.index)
+                                self.emit('free_item', t, cont, idx)
+                                return t
+                            if isinstance(target, Attribute):
+                                obj = self.compile_expr(target.obj)
+                                self.emit('free_attr', t, obj, target.attr)
+                                return t
+                        # 多参或目标形态不认识的 free：走通用指令
+                        t2 = self.new_temp('none')
+                        self.emit('free', t2, args)
+                        return t2
+                    t = self.new_temp(self.BUILTIN_RET_TYPES.get(fname))
+                    self.emit(fname, t, args)
+                    return t
+                if fname in self.VM_BUILTINS:
+                    args = [self.compile_expr(a) for a in expr.args]
+                    kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
+                    t = self.new_temp(self.BUILTIN_RET_TYPES.get(fname))
+                    self.emit('builtin_call', t, fname, args, kwargs)
+                    return t
+                func = self.compile_expr(expr.func)
+                args = [self.compile_expr(a) for a in expr.args]
+                kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
+                t = self.new_temp(ret_type)
+                self.emit('call', t, func, args, kwargs)
+                return t
+            if isinstance(expr, AddressOf):
+                src = self.compile_expr(expr.right)
+                t = self.new_temp('ptr')
+                self.emit('address_of', t, src)
+                return t
+            if isinstance(expr, Attribute):
+                if self.aot_mode and isinstance(expr.obj, Variable) \
+                        and expr.obj.name == 'global':
+                    t = self.new_temp(None)
+                    self.emit('global_get', t, expr.attr)
+                    return t
+                if self.aot_mode and isinstance(expr.obj, Variable) \
+                        and expr.obj.name == 'last':
+                    t = self.new_temp(None)
+                    self.emit('global_get', t,
+                              self.last_name_map.get(expr.attr, expr.attr))
+                    return t
+                obj = self.compile_expr(expr.obj)
+                t = self.new_temp(None)
+                self.emit('get_attr', t, obj, expr.attr)
+                return t
+            if isinstance(expr, IfExpr):
+                cond = self.compile_expr(expr.condition)
+                t = self.new_temp(None)
+                else_label = self.new_label()
+                end_label = self.new_label()
+                self.emit('if_not_goto', cond, else_label)
+                then_src = self.compile_expr(expr.then_expr)
+                self.emit('assign', t, then_src)
+                self.emit('goto', end_label)
+                self.emit_label(else_label)
+                else_src = self.compile_expr(expr.else_expr)
+                self.emit('assign', t, else_src)
+                self.emit_label(end_label)
+                return t
+            if isinstance(expr, ListExpr):
+                t = self.new_temp('list')
+                self.emit('new_list', t)
+                for e in expr.elements:
+                    if isinstance(e, Starred):
+                        self.emit('list_extend', t, self.compile_expr(e.value))
+                    else:
+                        self.emit('list_append', t, self.compile_expr(e))
+                return t
+            if isinstance(expr, TupleExpr):
+                ltmp = self.new_temp('list')
+                self.emit('new_list', ltmp)
+                for e in expr.elements:
+                    if isinstance(e, Starred):
+                        self.emit('list_extend', ltmp,
+                                  self.compile_expr(e.value))
+                    else:
+                        self.emit('list_append', ltmp, self.compile_expr(e))
+                t = self.new_temp('tuple')
+                self.emit('to_tuple', t, ltmp)
+                return t
+            if isinstance(expr, DictExpr):
+                t = self.new_temp('dict')
+                self.emit('new_dict', t)
+                for k, v in expr.items:
+                    if isinstance(k, Starred):
+                        self.emit('dict_update', t, self.compile_expr(k.value))
+                    else:
+                        k_src = self.compile_expr(k)
+                        v_src = self.compile_expr(v)
+                        self.emit('dict_set', t, k_src, v_src)
+                return t
+            if isinstance(expr, Subscript):
+                obj = self.compile_expr(expr.obj)
+                idx = self.compile_expr(expr.index)
+                t = self.new_temp(None)
+                obj_type = self.get_type(obj)
+                if obj_type in ('list', 'dict', 'tuple', 'str'):
+                    self.emit('get_item', t, obj, idx)
+                    return t
+                # 先尝试 __getitem__ 魔术方法，再退回原生下标
                 m = self.new_temp()
-                self.emit('get_attr', m, src, method)
+                self.emit('get_attr', m, obj, '__getitem__')
                 no_m = self.new_label()
                 end_label = self.new_label()
                 self.emit('jz', m, no_m)
                 r = self.new_temp()
-                self.emit('call', r, m, [], {})
-                self.emit('jni', r, no_m)
+                self.emit('call', r, m, [idx], {})
                 self.emit('assign', t, r)
                 self.emit('goto', end_label)
                 self.emit_label(no_m)
-                self.emit(native, t, src)
-                self.emit_label(end_label)
-            elif expr.op in ('!', 'not'):
-                self.emit('not', t, src)
-            else:
-                raise CompileError(f"未知一元运算符: {expr.op}", expr)
-            return t
-
-        if isinstance(expr, IsCheck):
-            src = self.compile_expr(expr.value)
-            t = self.new_temp('bool')
-            self.emit('is_type', t, src, expr.type_name)
-            if expr.negate:
-                n = self.new_temp('bool')
-                self.emit('not', n, t)
-                return n
-            return t
-
-        if isinstance(expr, Assign):
-            val = self.compile_expr(expr.value)
-            val_type = self.get_type(val)
-            if isinstance(expr.name, Variable):
-                name = expr.name.name
-                self._mark_assigned(name)
-                known = (name in self.var_types
-                         or name in self.bound_names
-                         or name in self.func_names
-                         or name in self.known_classes
-                         or name in ('global', 'last'))
-                if not known and self.using_stack:
-                    # using obj 下的写操作 == obj.name <- value
-                    self.emit('set_attr', self.using_stack[-1], name, val)
-                    return val
-                if self.aot_mode and name in self.force_globals:
-                    self._emit_global_set(self.force_globals[name], val)
-                    if val_type:
-                        self.var_types[name] = val_type
-                    return val
-                target = self.var_types.get(name)
-                if target:
-                    val = self._maybe_convert(val, target)
-                self.emit('store', name, val)
-                if val_type:
-                    self.var_types[name] = val_type
-            elif isinstance(expr.name, Attribute):
-                if self.aot_mode and isinstance(expr.name.obj, Variable) \
-                        and expr.name.obj.name == 'global':
-                    self.emit('global_set', expr.name.attr, val)
-                    return val
-                if self.aot_mode and isinstance(expr.name.obj, Variable) \
-                        and expr.name.obj.name == 'last':
-                    self.emit('global_set',
-                              self.last_name_map.get(expr.name.attr,
-                                                     expr.name.attr), val)
-                    return val
-                obj = self.compile_expr(expr.name.obj)
-                self.emit('set_attr', obj, expr.name.attr, val)
-            elif isinstance(expr.name, Subscript):
-                obj_src = self.compile_expr(expr.name.obj)
-                idx_src = self.compile_expr(expr.name.index)
-                self.emit('set_item', obj_src, idx_src, val)
-            return val
-
-        if isinstance(expr, Call):
-            if (isinstance(expr.func, Variable)
-                    and expr.func.name == 'code'
-                    and len(expr.args) == 1 and not expr.kwargs
-                    and not isinstance(expr.args[0], Starred)
-                    and isinstance(expr.args[0], Literal)
-                    and isinstance(expr.args[0].value, str)):
-                if self.aot_mode:
-                    return self._compile_code_object(expr.args[0].value)
-                src = expr.args[0].value
-                t = self.new_temp('code')
-                self.emit('new_code', t, src)
-                return t
-            if (isinstance(expr.func, Variable)
-                    and expr.func.name == 'code'
-                    and len(expr.args) == 1 and not expr.kwargs
-                    and not isinstance(expr.args[0], Starred)
-                    and not (isinstance(expr.args[0], Literal)
-                             and isinstance(expr.args[0].value, str))):
-                if self.aot_mode:
-                    arg = self.compile_expr(expr.args[0])
-                    t = self.new_temp('code')
-                    self.emit('builtin_call', t, 'code', [arg], {})
-                    return t
-                arg = self.compile_expr(expr.args[0])
-                t = self.new_temp('code')
-                self.emit('new_code_var', t, arg)
-                return t
-
-            has_spread = any(isinstance(a, Starred) for a in expr.args)
-            # 基类内建异常的 __init__：Python 里 super().__init__(msg) 的写法。
-            # ECL 没有 args 元组，就记到实例的隐藏属性 __exc_text__ 上，
-            # 类没定义 __str__ 时用它当 str(实例) 的结果。
-            if (isinstance(expr.func, Attribute)
-                    and isinstance(expr.func.obj, Variable)
-                    and expr.func.attr == '__init__'
-                    and expr.func.obj.name in self.base_names
-                    and expr.func.obj.name in self.EXC_BASE_NAMES
-                    and expr.func.obj.name not in self.known_classes
-                    and len(expr.args) <= 1 and not expr.kwargs
-                    and not has_spread):
-                self_t = self.compile_variable('self')
-                arg_t = self.compile_expr(expr.args[0]) if expr.args else None
-                t = self.new_temp('none')
-                self.emit('exc_init', t, self_t, arg_t)
-                return t
-            ret_type = self._call_ret_type(expr.func)
-
-            if has_spread:
-                pos = self.new_temp('list')
-                self.emit('new_list', pos)
-                for a in expr.args:
-                    if isinstance(a, Starred):
-                        src = self.compile_expr(a.value)
-                        if a.double:
-                            continue
-                        self.emit('list_extend', pos, src)
-                    else:
-                        self.emit('list_append', pos,
-                                  self.compile_expr(a))
-                kwd = self.new_temp('dict')
-                self.emit('new_dict', kwd)
-                for k, v in expr.kwargs:
-                    self.emit('dict_set', kwd, self._const_str(k),
-                              self.compile_expr(v))
-                for a in expr.args:
-                    if isinstance(a, Starred) and a.double:
-                        self.emit('dict_update_strict', kwd,
-                                  self.compile_expr(a.value))
-                func = self.compile_expr(expr.func)
-                t = self.new_temp(ret_type)
-                self.emit('call_spread', t, func, pos, kwd)
-                return t
-
-            fname = expr.func.name if isinstance(expr.func, Variable) else None
-            if fname in self.known_structs and not expr.args and not expr.kwargs:
-                t = self.new_temp(fname)
-                self.emit('struct_new', t, fname)
-                return t
-            if fname == 'sizeof' and len(expr.args) == 1:
-                arg = expr.args[0]
-                if isinstance(arg, Variable) and arg.name in self.struct_layouts:
-                    size = self.struct_layouts[arg.name]['size']
-                    t = self.new_temp('int')
-                    self.emit('const', t, size)
-                    return t
-            if fname in self.BUILTIN_CALLS and not expr.kwargs:
-                if fname == 'free' and len(expr.args) == 1:
-                    target = expr.args[0]
-                    t = self.new_temp('null')
-                    if isinstance(target, Variable):
-                        self.compile_expr(target)
-                        self.emit('free_var', t, target.name)
-                        return t
-                    if isinstance(target, Subscript):
-                        cont = self.compile_expr(target.obj)
-                        idx = self.compile_expr(target.index)
-                        self.emit('free_item', t, cont, idx)
-                        return t
-                    if isinstance(target, Attribute):
-                        obj = self.compile_expr(target.obj)
-                        self.emit('free_attr', t, obj, target.attr)
-                        return t
-                args = [self.compile_expr(a) for a in expr.args]
-                if fname == 'free':
-                    t = self.new_temp('none')
-                    self.emit('free', t, args)
-                    return t
-                t = self.new_temp(self.BUILTIN_RET_TYPES.get(fname))
-                self.emit(fname, t, args)
-                return t
-            if fname in self.VM_BUILTINS:
-                args = [self.compile_expr(a) for a in expr.args]
-                kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
-                t = self.new_temp(self.BUILTIN_RET_TYPES.get(fname))
-                self.emit('builtin_call', t, fname, args, kwargs)
-                return t
-
-            func = self.compile_expr(expr.func)
-            args = [self.compile_expr(a) for a in expr.args]
-            kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
-            t = self.new_temp(ret_type)
-            self.emit('call', t, func, args, kwargs)
-            return t
-
-        if isinstance(expr, AddressOf):
-            src = self.compile_expr(expr.right)
-            t = self.new_temp('ptr')
-            self.emit('address_of', t, src)
-            return t
-
-        if isinstance(expr, Attribute):
-            if self.aot_mode and isinstance(expr.obj, Variable) \
-                    and expr.obj.name == 'global':
-                t = self.new_temp(None)
-                self.emit('global_get', t, expr.attr)
-                return t
-            if self.aot_mode and isinstance(expr.obj, Variable) \
-                    and expr.obj.name == 'last':
-                t = self.new_temp(None)
-                self.emit('global_get',
-                          t, self.last_name_map.get(expr.attr, expr.attr))
-                return t
-            obj = self.compile_expr(expr.obj)
-            t = self.new_temp(None)
-            self.emit('get_attr', t, obj, expr.attr)
-            return t
-
-        if isinstance(expr, IfExpr):
-            cond = self.compile_expr(expr.condition)
-            t = self.new_temp(None)
-            else_label = self.new_label()
-            end_label = self.new_label()
-            self.emit('if_not_goto', cond, else_label)
-            then_src = self.compile_expr(expr.then_expr)
-            self.emit('assign', t, then_src)
-            self.emit('goto', end_label)
-            self.emit_label(else_label)
-            else_src = self.compile_expr(expr.else_expr)
-            self.emit('assign', t, else_src)
-            self.emit_label(end_label)
-            return t
-
-        if isinstance(expr, ListExpr):
-            t = self.new_temp('list')
-            self.emit('new_list', t)
-            for e in expr.elements:
-                if isinstance(e, Starred):
-                    self.emit('list_extend', t, self.compile_expr(e.value))
-                else:
-                    self.emit('list_append', t, self.compile_expr(e))
-            return t
-
-        if isinstance(expr, TupleExpr):
-            ltmp = self.new_temp('list')
-            self.emit('new_list', ltmp)
-            for e in expr.elements:
-                if isinstance(e, Starred):
-                    self.emit('list_extend', ltmp, self.compile_expr(e.value))
-                else:
-                    self.emit('list_append', ltmp, self.compile_expr(e))
-            t = self.new_temp('tuple')
-            self.emit('to_tuple', t, ltmp)
-            return t
-
-        if isinstance(expr, DictExpr):
-            t = self.new_temp('dict')
-            self.emit('new_dict', t)
-            for k, v in expr.items:
-                if isinstance(k, Starred):
-                    self.emit('dict_update', t, self.compile_expr(k.value))
-                else:
-                    k_src = self.compile_expr(k)
-                    v_src = self.compile_expr(v)
-                    self.emit('dict_set', t, k_src, v_src)
-            return t
-
-        if isinstance(expr, Subscript):
-            obj = self.compile_expr(expr.obj)
-            idx = self.compile_expr(expr.index)
-            t = self.new_temp(None)
-            obj_type = self.get_type(obj)
-            if obj_type in ('list', 'dict', 'tuple', 'str'):
                 self.emit('get_item', t, obj, idx)
+                self.emit_label(end_label)
                 return t
-            # 先尝试 __getitem__ 魔术方法，再退回原生下标
-            m = self.new_temp()
-            self.emit('get_attr', m, obj, '__getitem__')
-            no_m = self.new_label()
-            end_label = self.new_label()
-            self.emit('jz', m, no_m)
-            r = self.new_temp()
-            self.emit('call', r, m, [idx], {})
-            self.emit('assign', t, r)
-            self.emit('goto', end_label)
-            self.emit_label(no_m)
-            self.emit('get_item', t, obj, idx)
-            self.emit_label(end_label)
-            return t
-
-        if isinstance(expr, RangeExpr):
-            start = self.compile_expr(expr.start)
-            end = self.compile_expr(expr.end)
-            step = self.compile_expr(expr.step) if expr.step else None
-            t = self.new_temp('list')
-            self.emit('new_range', t, start, end, expr.inclusive, step)
-            return t
-
-        if isinstance(expr, CodeLiteral):
-            if self.aot_mode:
-                return self._compile_code_object(expr.source)
-            t = self.new_temp('code')
-            self.emit('new_code', t, expr.source)
-            return t
-
-        if isinstance(expr, Swap):
-            lt = self.new_temp(None)
-            self.emit('var', lt, expr.left)
-            rt = self.new_temp(None)
-            self.emit('var', rt, expr.right)
-            self.emit('store', expr.left, rt)
-            self.emit('store', expr.right, lt)
-            return lt
-
-        raise NotImplementedError(f"未实现的表达式: {type(expr).__name__}")
+            if isinstance(expr, RangeExpr):
+                start = self.compile_expr(expr.start)
+                end = self.compile_expr(expr.end)
+                step = self.compile_expr(expr.step) if expr.step else None
+                t = self.new_temp('list')
+                self.emit('new_range', t, start, end, expr.inclusive, step)
+                return t
+            if isinstance(expr, CodeLiteral):
+                if self.aot_mode:
+                    return self._compile_code_object(expr.source)
+                t = self.new_temp('code')
+                self.emit('new_code', t, expr.source)
+                return t
+            if isinstance(expr, Swap):
+                lt = self.new_temp(None)
+                self.emit('var', lt, expr.left)
+                rt = self.new_temp(None)
+                self.emit('var', rt, expr.right)
+                self.emit('store', expr.left, rt)
+                self.emit('store', expr.right, lt)
+                return lt
+            raise NotImplementedError(f"未实现的表达式: {type(expr).__name__}")
+        finally:
+            self._pos_stack.pop()
 
     def _const_str(self, s):
         t = self.new_temp('str')
@@ -2015,90 +2035,95 @@ class Compiler:
     # ---------- 表达式（int 特化） ----------
 
     def compile_expr_int(self, expr):
-        if isinstance(expr, ExternalExec):
-            raise CompileError(
-                "int_mode 不支持 @@ 外部语言执行", expr)
-
-        if isinstance(expr, Literal):
-            if isinstance(expr.value, bool):
-                return ('imm', int(expr.value))
-            return ('imm', expr.value)
-
-        if isinstance(expr, Variable):
-            return ('reg', expr.name)
-
-        if isinstance(expr, Binary):
-            op = expr.op
-            if op in ('+', '-', '*', '<', '>', '<=', '>=', '==', '!='):
-                lt = self.compile_expr_int(expr.left)
-                rt = self.compile_expr_int(expr.right)
-                t = self.new_temp('int')
-                int_op = {
-                    '+': 'int_add', '-': 'int_sub', '*': 'int_mul',
-                    '<': 'int_lt', '>': 'int_gt', '<=': 'int_le',
-                    '>=': 'int_ge', '==': 'int_eq', '!=': 'int_ne',
-                }[op]
-                self.emit(int_op, t, lt, rt)
-                return ('tmp', t)
-            if op == 'and':
-                lt = self.compile_expr_int(expr.left)
-                rt = self.compile_expr_int(expr.right)
-                t = self.new_temp('int')
-                self.emit('int_and', t, lt, rt)
-                return ('tmp', t)
-            if op == 'or':
-                lt = self.compile_expr_int(expr.left)
-                rt = self.compile_expr_int(expr.right)
-                t = self.new_temp('int')
-                self.emit('int_or', t, lt, rt)
-                return ('tmp', t)
-            raise CompileError(f"int_mode 不支持的二元运算符: {op}", expr)
-
-        if isinstance(expr, Unary):
-            src = self.compile_expr_int(expr.right)
-            t = self.new_temp('int')
-            if expr.op == '-':
-                self.emit('int_neg', t, src)
-            elif expr.op == 'not':
-                self.emit('int_not', t, src)
-            else:
-                raise CompileError(f"int_mode 不支持的一元运算符: {expr.op}", expr)
-            return ('tmp', t)
-
-        if isinstance(expr, IsCheck):
-            raise CompileError(
-                "int_mode 不支持 is 判断（请把函数改成普通返回类型）", expr)
-
-        if isinstance(expr, IfExpr):
-            cond = self.compile_expr_int(expr.condition)
-            t = self.new_temp('int')
-            else_label = self.new_label()
-            end_label = self.new_label()
-            self.emit('int_jz', cond, else_label)
-            then_src = self.compile_expr_int(expr.then_expr)
-            self.emit('int_assign', t, then_src)
-            self.emit('goto', end_label)
-            self.emit_label(else_label)
-            else_src = self.compile_expr_int(expr.else_expr)
-            self.emit('int_assign', t, else_src)
-            self.emit_label(end_label)
-            return ('tmp', t)
-
-        if isinstance(expr, Assign):
-            val = self.compile_expr_int(expr.value)
-            if isinstance(expr.name, Variable):
-                self.emit('int_store_var', expr.name.name, val)
-            return val
-
-        if isinstance(expr, Call):
-            if isinstance(expr.func, Variable):
-                fname = expr.func.name
-                if fname == self._int_func_name:
-                    args = [self.compile_expr_int(a) for a in expr.args]
+        self._pos_stack.append(
+            (getattr(expr, 'line', 0), getattr(expr, 'col', 0)))
+        try:
+            if isinstance(expr, ExternalExec):
+                raise CompileError(
+                    "int_mode 不支持 @@ 外部语言执行", expr)
+            if isinstance(expr, Literal):
+                if isinstance(expr.value, bool):
+                    return ('imm', int(expr.value))
+                return ('imm', expr.value)
+            if isinstance(expr, Variable):
+                return ('reg', expr.name)
+            if isinstance(expr, Binary):
+                op = expr.op
+                if op in ('+', '-', '*', '<', '>', '<=', '>=', '==', '!='):
+                    lt = self.compile_expr_int(expr.left)
+                    rt = self.compile_expr_int(expr.right)
                     t = self.new_temp('int')
-                    self.emit('int_call', t, fname, args)
+                    int_op = {
+                        '+': 'int_add',
+                        '-': 'int_sub',
+                        '*': 'int_mul',
+                        '<': 'int_lt',
+                        '>': 'int_gt',
+                        '<=': 'int_le',
+                        '>=': 'int_ge',
+                        '==': 'int_eq',
+                        '!=': 'int_ne',
+                    }[op]
+                    self.emit(int_op, t, lt, rt)
                     return ('tmp', t)
+                if op == 'and':
+                    lt = self.compile_expr_int(expr.left)
+                    rt = self.compile_expr_int(expr.right)
+                    t = self.new_temp('int')
+                    self.emit('int_and', t, lt, rt)
+                    return ('tmp', t)
+                if op == 'or':
+                    lt = self.compile_expr_int(expr.left)
+                    rt = self.compile_expr_int(expr.right)
+                    t = self.new_temp('int')
+                    self.emit('int_or', t, lt, rt)
+                    return ('tmp', t)
+                raise CompileError(f"int_mode 不支持的二元运算符: {op}", expr)
+            if isinstance(expr, Unary):
+                src = self.compile_expr_int(expr.right)
+                t = self.new_temp('int')
+                if expr.op == '-':
+                    self.emit('int_neg', t, src)
+                elif expr.op == 'not':
+                    self.emit('int_not', t, src)
+                else:
+                    raise CompileError(f"int_mode 不支持的一元运算符: {expr.op}", expr)
+                return ('tmp', t)
+            if isinstance(expr, IsCheck):
+                raise CompileError(
+                    "int_mode 不支持 is 判断（请把函数改成普通返回类型）", expr)
+            if isinstance(expr, IfExpr):
+                cond = self.compile_expr_int(expr.condition)
+                t = self.new_temp('int')
+                else_label = self.new_label()
+                end_label = self.new_label()
+                self.emit('int_jz', cond, else_label)
+                then_src = self.compile_expr_int(expr.then_expr)
+                self.emit('int_assign', t, then_src)
+                self.emit('goto', end_label)
+                self.emit_label(else_label)
+                else_src = self.compile_expr_int(expr.else_expr)
+                self.emit('int_assign', t, else_src)
+                self.emit_label(end_label)
+                return ('tmp', t)
+            if isinstance(expr, Assign):
+                val = self.compile_expr_int(expr.value)
+                if isinstance(expr.name, Variable):
+                    self.emit('int_store_var', expr.name.name, val)
+                    return val
+                raise CompileError(
+                    f"int_mode 不支持的赋值目标: {type(expr.name).__name__}", expr)
+            if isinstance(expr, Call):
+                if isinstance(expr.func, Variable):
+                    fname = expr.func.name
+                    if fname == self._int_func_name:
+                        args = [self.compile_expr_int(a) for a in expr.args]
+                        t = self.new_temp('int')
+                        self.emit('int_call', t, fname, args)
+                        return ('tmp', t)
+                raise CompileError(
+                    "int_mode 不支持的调用（只支持递归调用自身）", expr)
             raise CompileError(
-                "int_mode 不支持的调用（只支持递归调用自身）", expr)
-
-        raise CompileError(f"int_mode 不支持的表达式: {type(expr).__name__}", expr)
+                f"int_mode 不支持的表达式: {type(expr).__name__}", expr)
+        finally:
+            self._pos_stack.pop()

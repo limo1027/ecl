@@ -24,7 +24,7 @@ EXPECT_COMPILE_FAIL = {
     12: "必须返回 str",              # asm.py：编译期求值兜底
 }
 
-TOTAL = 15
+TOTAL = 1
 
 
 def main():

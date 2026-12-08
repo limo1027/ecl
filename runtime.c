@@ -690,6 +690,7 @@ typedef struct EclStruct {
 static void print_value_inner(Value* v, int quote_str);
 static void write_str(const char* s, int64_t len);
 static void builtin_list_pop(Value* result, Value** args, int argc);
+static void builtin_list_clear(Value* result, Value** args, int argc);
 void runtime_raise_error(const char* msg);
 void runtime_convert(Value* out, Value* v, const char* type);
 void runtime_list_pop(Value* result, Value* list_val);
@@ -1881,12 +1882,12 @@ void runtime_div(Value* result, Value* a, Value* b) {
     a = &av;
     b = &bv;
     if (b->tag == VAL_INT && b->i == 0) {
-        runtime_raise_error("ZeroDivisionError");
+        runtime_raise_error("ZeroDivisionError: 除零错误");
     }
     if (a->tag == VAL_FLOAT || b->tag == VAL_FLOAT) {
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError");
+            runtime_raise_error("ZeroDivisionError: 除零错误");
         }
         result->tag = dbl ? VAL_DOUBLE : VAL_FLOAT;
         result->f = val_double(a) / bf;
@@ -1900,7 +1901,7 @@ void runtime_div(Value* result, Value* a, Value* b) {
     if (a->tag == VAL_BIGINT || b->tag == VAL_BIGINT) {
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError");
+            runtime_raise_error("ZeroDivisionError: 除零错误");
         }
         result->tag = VAL_FLOAT;
         result->f = val_double(a) / bf;
@@ -1922,7 +1923,7 @@ void runtime_floordiv(Value* result, Value* a, Value* b) {
     a = &av;
     b = &bv;
     if (b->tag == VAL_INT && b->i == 0) {
-        runtime_raise_error("ZeroDivisionError");
+        runtime_raise_error("ZeroDivisionError: 除零错误");
     }
     if (a->tag == VAL_INT && b->tag == VAL_INT) {
         result->tag = VAL_INT;
@@ -1934,7 +1935,7 @@ void runtime_floordiv(Value* result, Value* a, Value* b) {
         double af = val_double(a);
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError");
+            runtime_raise_error("ZeroDivisionError: 除零错误");
         }
         double q = af / bf;
         int64_t iq = (int64_t)q;
@@ -1963,7 +1964,7 @@ void runtime_mod(Value* result, Value* a, Value* b) {
     a = &av;
     b = &bv;
     if (b->tag == VAL_INT && b->i == 0) {
-        runtime_raise_error("ZeroDivisionError");
+        runtime_raise_error("ZeroDivisionError: 除零错误");
     }
     if (a->tag == VAL_INT && b->tag == VAL_INT) {
         result->tag = VAL_INT;
@@ -1975,7 +1976,7 @@ void runtime_mod(Value* result, Value* a, Value* b) {
         double af = val_double(a);
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError");
+            runtime_raise_error("ZeroDivisionError: 除零错误");
         }
         double q = af / bf;
         int64_t iq = (int64_t)q;
@@ -3026,6 +3027,8 @@ static void dispatch_call(Value* result, Value* f, Value** args, int argc,
         return;
     }
 
+    // 和解释器一致：调用非可调用对象是 TypeError，不再静默返回 none
+    runtime_raise_error("TypeError: 对象不可调用");
     result->tag = VAL_NONE; result->i = 0;
 }
 
@@ -3491,6 +3494,10 @@ void runtime_get_attr(Value* out, Value* obj, const char* name) {
             *out = make_bound_builtin(obj, (void*)builtin_list_pop);
             return;
         }
+        if (my_strcmp(name, "clear") == 0) {
+            *out = make_bound_builtin(obj, (void*)builtin_list_clear);
+            return;
+        }
         out->tag = VAL_NONE;
         out->i = 0;
         return;
@@ -3632,6 +3639,26 @@ static void builtin_list_pop(Value* result, Value** args, int argc) {
         return;
     }
     list_pop_impl(result, args[0]);
+}
+
+// list.clear()：清空并释放元素（解释器里是 Python list.clear）
+static void builtin_list_clear(Value* result, Value** args, int argc) {
+    result->tag = VAL_NONE;
+    result->i = 0;
+    if (argc < 1) return;
+    Value* lv = deref_ptr(args[0]);
+    if (lv->tag != VAL_LIST) {
+        runtime_raise_error("TypeError: clear 只能用于 list");
+        return;
+    }
+    EclList* l = (EclList*)lv->ptr;
+    if (!l) return;
+    if (l->shared > 1) {
+        list_cow(&l);
+        lv->ptr = l;
+    }
+    for (int64_t i = 0; i < l->len; i++) value_release(&l->items[i]);
+    l->len = 0;
 }
 
 // 兼容旧调用：如果还有地方用 (result, list_val) 两参签名直接调
@@ -4102,25 +4129,27 @@ void runtime_to_i32(Value* result, Value* v) {
 
 void runtime_float(Value* result, Value* v) {
     v = deref_ptr(v);
+    // result 可能和 v 是同一个槽（函数入口就地转换参数），先把源值拷出来
+    Value src = *v;
     result->tag = VAL_FLOAT;
-    if (v->tag == VAL_FLOAT || v->tag == VAL_DOUBLE) {
-        result->f = v->f;
+    if (src.tag == VAL_FLOAT || src.tag == VAL_DOUBLE) {
+        result->f = src.f;
     }
-    else if (v->tag == VAL_INT || v->tag == VAL_I64 || v->tag == VAL_I32 || v->tag == VAL_BOOL) {
-        result->f = (double)v->i;
+    else if (src.tag == VAL_INT || src.tag == VAL_I64 || src.tag == VAL_I32 || src.tag == VAL_BOOL) {
+        result->f = (double)src.i;
     }
-    else if (v->tag == VAL_BIGINT) {
-        EclBigInt* b = (EclBigInt*)v->ptr;
+    else if (src.tag == VAL_BIGINT) {
+        EclBigInt* b = (EclBigInt*)src.ptr;
         double r = 0.0;
         for (size_t i = b->len; i-- > 0; ) {
             r = r * 4294967296.0 + b->limbs[i];
         }
         result->f = b->sign < 0 ? -r : r;
     }
-    else if (v->tag == VAL_STR) {
+    else if (src.tag == VAL_STR) {
         // 和解释器一致：float("3.5") 解析字符串（以前这里直接给 0.0）
         if (load_ucrt() && g_strtod) {
-            result->f = g_strtod(v->s, 0);
+            result->f = g_strtod(src.s, 0);
         } else {
             result->f = 0.0;
         }
@@ -4151,8 +4180,10 @@ void runtime_len(Value* result, Value* v) {
 }
 
 void runtime_bool(Value* result, Value* v) {
+    // 同 runtime_float：result 可能是 v 自己，先取值再写标签
+    Value src = *v;
     result->tag = VAL_BOOL;
-    result->i = runtime_truthy(v);
+    result->i = runtime_truthy(&src);
 }
 
 
@@ -4214,6 +4245,89 @@ void runtime_range(Value* result, Value* start, Value* end, int64_t step) {
     }
     result->tag = VAL_LIST;
     result->ptr = l;
+}
+
+// ============================================================
+// chr / ord：码点 <-> UTF-8 字符串（和解释器的 chr/ord 一致）
+// ============================================================
+void runtime_chr(Value* out, Value* v) {
+    int64_t cp = 0;
+    v = deref_ptr(v);
+    if (v->tag == VAL_INT || v->tag == VAL_I64 || v->tag == VAL_I32 ||
+        v->tag == VAL_BOOL) {
+        cp = v->i;
+    } else if (v->tag == VAL_FLOAT || v->tag == VAL_DOUBLE) {
+        cp = (int64_t)v->f;
+    } else {
+        out->tag = VAL_STR;
+        out->s = my_strdup("");
+        runtime_raise_error("TypeError: chr() 需要一个整数");
+        return;
+    }
+    if (cp < 0 || cp > 0x10FFFF) {
+        out->tag = VAL_STR;
+        out->s = my_strdup("");
+        runtime_raise_error("ValueError: chr() 参数超出范围");
+        return;
+    }
+    if (cp == 0) {
+        // AOT 的字符串是 NUL 结尾，装不下 \0 这个字符本身
+        out->tag = VAL_STR;
+        out->s = my_strdup("");
+        runtime_raise_error(
+            "ValueError: chr(0) 在 AOT 下不支持（字符串以 NUL 结尾）");
+        return;
+    }
+    char buf[5];
+    int n = 0;
+    if (cp < 0x80) {
+        buf[n++] = (char)cp;
+    } else if (cp < 0x800) {
+        buf[n++] = (char)(0xC0 | (cp >> 6));
+        buf[n++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        buf[n++] = (char)(0xE0 | (cp >> 12));
+        buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[n++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        buf[n++] = (char)(0xF0 | (cp >> 18));
+        buf[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[n++] = (char)(0x80 | (cp & 0x3F));
+    }
+    buf[n] = 0;
+    out->tag = VAL_STR;
+    out->s = utf8_substr(buf, n);
+}
+
+void runtime_ord(Value* out, Value* v) {
+    out->tag = VAL_INT;
+    out->i = 0;
+    v = deref_ptr(v);
+    if (v->tag != VAL_STR || !v->s) {
+        runtime_raise_error("TypeError: ord() 需要一个 str");
+        return;
+    }
+    const unsigned char* s = (const unsigned char*)v->s;
+    if (!*s) {
+        runtime_raise_error("TypeError: ord() 需要长度为 1 的字符串");
+        return;
+    }
+    int n = utf8_seq_len((const char*)s);
+    int64_t cp;
+    if (n == 1) {
+        cp = s[0];
+    } else if (n == 2) {
+        cp = ((int64_t)(s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+    } else if (n == 3) {
+        cp = ((int64_t)(s[0] & 0x0F) << 12) |
+             ((int64_t)(s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+    } else {
+        cp = ((int64_t)(s[0] & 0x07) << 18) |
+             ((int64_t)(s[1] & 0x3F) << 12) |
+             ((int64_t)(s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+    }
+    out->i = cp;
 }
 
 // ============================================================
@@ -4368,28 +4482,32 @@ void runtime_expect_len(Value* v, int64_t expected) {
 }
 
 void runtime_convert(Value* out, Value* v, const char* type) {
+    // out 可能是 v 自己（函数入口就地把实参转成声明的参数类型），
+    // 先拷一份再派发，避免「先改标签再读标签」的别名问题。
+    Value srcv = *deref_ptr(v);
+    Value* vv = &srcv;
     if (my_strcmp(type, "int") == 0) {
-        runtime_int(out, v);
+        runtime_int(out, vv);
     } else if (my_strcmp(type, "i64") == 0) {
-        runtime_to_i64(out, v);
+        runtime_to_i64(out, vv);
     } else if (my_strcmp(type, "i32") == 0) {
-        runtime_to_i32(out, v);
+        runtime_to_i32(out, vv);
     } else if (my_strcmp(type, "float") == 0) {
-        runtime_float(out, v);
+        runtime_float(out, vv);
     } else if (my_strcmp(type, "double") == 0) {
-        runtime_float(out, v);
+        runtime_float(out, vv);
         out->tag = VAL_DOUBLE;
     } else if (my_strcmp(type, "str") == 0) {
-        runtime_str(out, v);
+        runtime_str(out, vv);
     } else if (my_strcmp(type, "cstr") == 0) {
         // cstr 是外部传入的 UTF-8 字节指针，原样保留，不做任何转换
-        *out = *v;
+        *out = *vv;
     } else if (my_strcmp(type, "ptr") == 0) {
-        *out = *v;
+        *out = *vv;
     } else if (my_strcmp(type, "bool") == 0) {
-        runtime_bool(out, v);
+        runtime_bool(out, vv);
     } else {
-        *out = *v;
+        *out = *vv;
         value_share(out);
     }
 }
@@ -4504,6 +4622,37 @@ static char* exc_message = 0;
 static Value exc_value;
 static int exc_value_set = 0;
 static EclClass* exc_class = 0;
+// 当前执行到的源码位置：生成的代码在每条语句（和调用/下标）前更新，
+// 未捕获异常打印时带上「[行 X, 列 Y]」。
+// release 构建（编译时 -DECL_RELEASE）里这套代码整个不编进来：
+// 生成的代码也不会发 pos 指令，报错只剩「类型: 消息」。
+#ifdef ECL_RELEASE
+void runtime_set_pos(int64_t line, int64_t col) {
+    (void)line; (void)col;   // release：位置不记录（保留符号，便于混链）
+}
+#else
+static int64_t cur_line = 0;
+static int64_t cur_col = 0;
+
+void runtime_set_pos(int64_t line, int64_t col) {
+    cur_line = line;
+    cur_col = col;
+}
+
+// 打印 "[行 X, 列 Y] "（位置未知时不打印）
+static void write_pos(void) {
+    char buf[32];
+    int n;
+    if (cur_line <= 0) return;
+    write_str("[行 ", 5);
+    n = itoa10(cur_line, buf);
+    write_str(buf, n);
+    write_str(", 列 ", 6);
+    n = itoa10(cur_col, buf);
+    write_str(buf, n);
+    write_str("] ", 2);
+}
+#endif
 
 static void clear_exc_value(void) {
     exc_value_set = 0;
@@ -4567,15 +4716,21 @@ void runtime_raise_error(const char* msg) {
         runtime_longjmp(exception_stack[exception_depth], 1);
     }
     write_str("Unhandled Exception: ", 21);
+#ifndef ECL_RELEASE
+    write_pos();
+#endif
     write_str(msg, my_strlen(msg));
     write_str("\n", 1);
     runtime_shutdown();
     ExitProcess(1);
 }
 
-// 未捕获异常的统一输出：类型 + 消息
+// 未捕获异常的统一输出：位置 + 类型 + 消息（release 里没有位置）
 static void report_unhandled(void) {
     write_str("Unhandled Exception: ", 21);
+#ifndef ECL_RELEASE
+    write_pos();
+#endif
     write_str(exc_type ? exc_type : "Exception",
               my_strlen(exc_type ? exc_type : "Exception"));
     if (exc_message && exc_message[0]) {

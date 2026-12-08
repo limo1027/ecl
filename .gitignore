@@ -13,7 +13,7 @@ __pycache__/
 *.lib
 tests/.tmp/
 test/temp/
-self-hosting/temp/
+self_hosting/temp/
 build/
 dist/
 node_modules/

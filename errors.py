@@ -9,10 +9,26 @@ class EclException(Exception):
         # 自定义异常类：value 是 raise 的那个实例，cls 是它的类（用于 except 匹配）
         self.value = value
         self.cls = cls
-        if line:
-            super().__init__(f"[行 {line}, 列 {col}] {exc_type}: {message}")
-        else:
-            super().__init__(f"{exc_type}: {message}")
+        super().__init__(str(self))
+
+    def __str__(self):
+        # ECL 里 str(e) 只要「类型: 消息」（和 AOT 的 str(异常) 一致），
+        # 行列号只在程序崩溃时的报错行里出现，见 format_with_pos()。
+        return f"{self.exc_type}: {self.message}"
+
+    def format_with_pos(self):
+        """程序崩溃时的输出：带上运行时错误的行列号。"""
+        if self.line:
+            return (f"[行 {self.line}, 列 {self.col}] "
+                    f"{self.exc_type}: {self.message}")
+        return str(self)
+
+    def set_position(self, line, col):
+        """运行时错误补上行列号（VM 执行到哪条语句就报哪里的位置）。"""
+        if self.line or not line:
+            return
+        self.line = line
+        self.col = col
 
     @property
     def binding(self):

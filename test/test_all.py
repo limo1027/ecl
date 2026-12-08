@@ -1,11 +1,14 @@
 # test_all.py —— AOT vs 解释器 输出一致性回归
 # 用法：python test_all.py   （在 test 目录下运行，或任意目录均可）
 #
-# 对 test1.ecl ～ test14.ecl：
+# 对 test1.ecl ～ test18.ecl：
 #   - 普通用例：compile 出 exe → 跑 exe；再 `ecl.py run` 同一份源码；
 #     两份 stdout 必须逐字节相同，且进程都正常退出。
-#   - 负例（test11/test12）：它们【故意编译失败】，这里断言编译确实失败，
-#     并且报错信息里含约定的文本。
+#   - 负例（test11/test12/test17/test18）：它们【故意编译失败】，这里断言
+#     编译确实失败，并且报错信息里含约定的文本。
+#   - 崩溃用例（CRASH_CASES）：程序必定运行时崩溃，断言 AOT 与解释器的
+#     报错里都带「[行 X, 列 Y]」；再断言 --release 构建不带行列号，
+#     且 release 构建正常程序的输出与 debug 一致。
 #
 # 说明：能同时跑解释器和 AOT 的前提是测试类同时实现了 __exec__ 和 __asm__
 #       （解释执行走 __exec__，AOT 走 __asm__ 内联）。
@@ -22,9 +25,114 @@ OUT_DIR = os.path.join(HERE, "temp")
 EXPECT_COMPILE_FAIL = {
     11: "期望 str，但得到 int",      # 检查器：__asm__ 返回类型
     12: "必须返回 str",              # asm.py：编译期求值兜底
+    17: "不接受 any 类型",           # 检查器：泛型函数拒绝 any 实参
+    18: "不支持类型 'str'",          # 检查器：实参类型不在泛型白名单
 }
 
-TOTAL = 15
+TOTAL = 18
+
+# 未捕获的运行时错误必须带「[行 X, 列 Y]」：AOT 和解释器都要有。
+# (名字, 源码, 两端输出里都必须出现的片段)
+CRASH_CASES = [
+    ("下标越界", "x <- [1, 2, 3]\nprint(x[10])\n", "[行 2, 列 8]"),
+    ("函数里越界",
+     "def boom(x) -> int:\n    y <- x[5]\n    return y\nend\n"
+     "print(boom([1, 2]))\n", "[行 2, 列 11]"),
+]
+
+
+def check_crash_positions(python, failures):
+    """跑几个「必定崩溃」的小程序，确认两端的报错都带行列号。"""
+    for idx, (name, src, want) in enumerate(CRASH_CASES, 1):
+        path = os.path.join(OUT_DIR, f"crash{idx}.ecl")
+        exe = os.path.join(OUT_DIR, f"crash{idx}.exe")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(src)
+
+        r = subprocess.run(
+            [python, ECL, "compile", path, "--remove-output", "--output", exe],
+            capture_output=True, text=True, cwd=HERE)
+        if r.returncode != 0:
+            print(f"[FAIL] 崩溃位置 {name}: 编译失败 "
+                  f"{(r.stdout + r.stderr).strip()[:160]}")
+            failures.append(name)
+            continue
+        r = subprocess.run([exe], capture_output=True, text=True)
+        aot_out = (r.stdout or "") + (r.stderr or "")
+
+        r = subprocess.run([python, ECL, "run", path, "--no-cache"],
+                           capture_output=True, text=True, cwd=HERE)
+        run_out = (r.stdout or "") + (r.stderr or "")
+
+        ok = True
+        for mode, out in (("AOT", aot_out), ("解释器", run_out)):
+            if want not in out:
+                print(f"[FAIL] {mode} 崩溃位置 {name}: 输出里没有 {want!r}")
+                print(f"       got: {out.strip()[-200:]}")
+                ok = False
+        if ok:
+            print(f"[PASS] 崩溃位置 {name}（{want}）")
+        else:
+            failures.append(name)
+
+
+def check_release_mode(python, failures):
+    """--release（仅 AOT）：崩溃报错不带行列号；正常程序输出与 debug 一致。"""
+    name, src, _ = CRASH_CASES[0]
+    path = os.path.join(OUT_DIR, "crash_release.ecl")
+    exe = os.path.join(OUT_DIR, "crash_release.exe")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src)
+    r = subprocess.run(
+        [python, ECL, "compile", path, "--release", "--remove-output",
+         "--output", exe], capture_output=True, text=True, cwd=HERE)
+    if r.returncode != 0:
+        print(f"[FAIL] release 崩溃用例编译失败: "
+              f"{(r.stdout + r.stderr).strip()[:160]}")
+        failures.append("release 编译")
+        return
+    r = subprocess.run([exe], capture_output=True, text=True)
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    if "[行" in out:
+        print(f"[FAIL] release 构建仍带行列号: {out[-160:]}")
+        failures.append("release 行列号")
+    elif "IndexError" not in out or r.returncode == 0:
+        print(f"[FAIL] release 构建丢了错误信息/退出码: "
+              f"rc={r.returncode} {out[-160:]}")
+        failures.append("release 错误信息")
+    else:
+        print(f"[PASS] release 崩溃不带行列号（{out}）")
+
+    # 正常程序：release 构建的 stdout 必须和解释器（debug）逐字节一致
+    run_bin = os.path.join(OUT_DIR, "run_2.bin")
+    if not os.path.exists(run_bin):
+        print("[FAIL] release: 缺少 test2 的 debug 输出，跳过比对")
+        failures.append("release test2")
+        return
+    src = os.path.join(HERE, "test2.ecl")
+    exe = os.path.join(OUT_DIR, "test2_release.exe")
+    r = subprocess.run(
+        [python, ECL, "compile", src, "--release", "--remove-output",
+         "--output", exe], capture_output=True, text=True, cwd=HERE)
+    if r.returncode != 0:
+        print(f"[FAIL] release 编译 test2 失败: "
+              f"{(r.stdout + r.stderr).strip()[:160]}")
+        failures.append("release test2")
+        return
+    rel_bin = os.path.join(OUT_DIR, "test2_release.bin")
+    with open(rel_bin, "wb") as f:
+        subprocess.run([exe], stdout=f)
+    with open(rel_bin, "rb") as f:
+        a = f.read().replace(b"\r\n", b"\n")
+    with open(run_bin, "rb") as f:
+        b = f.read().replace(b"\r\n", b"\n")
+    if a != b:
+        print(f"[FAIL] release 构建的 test2 输出与 debug 不一致 "
+              f"(aot={len(a)}B run={len(b)}B)")
+        failures.append("release test2 输出")
+    else:
+        print("[PASS] release 构建正常程序输出与 debug 一致")
+
 
 
 def main():
@@ -103,6 +211,9 @@ def main():
             continue
 
         print(f"[PASS] test{i}")
+
+    check_crash_positions(python, failures)
+    check_release_mode(python, failures)
     print()
     if failures:
         print(f"{len(failures)} FAILED: {failures}")

@@ -119,13 +119,14 @@ def newer_imported_file(content, cache_mtime):
 
 def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
                        verbose=False, without_check=False,
-                       source_path=None, used_cache=False):
+                       source_path=None, used_cache=False, release=False):
     """词法 -> 语法 -> 检查 -> 编译 -> 优化，带 .eclc 缓存。
 
     缓存策略：
       - .ecl 内容 hash 必须匹配；
       - .ecl（以及它 import 的模块）的修改时间比 .eclc 新时自动重编；
       - used_cache=True 时跳过上述检查，强制读现有缓存。
+    release: AOT release 构建（运行时报错不带行列号），只影响 AOT。
     返回 (ir, exception_table)。
     """
     src_hash = dl.make_src_hash(content)
@@ -135,7 +136,8 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
         if used_cache:
             try:
                 ir, exc, _, _ = dl.read_eclc(
-                    cache_path, expected_aot_mode=aot_mode)
+                    cache_path, expected_aot_mode=aot_mode,
+                    expected_release=bool(release) if aot_mode else False)
                 if verbose:
                     print(f"[cache] 强制使用 {cache_path}",
                           file=sys.stderr)
@@ -145,7 +147,8 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
                     print(f"[cache] 无法强制使用，重新编译: {e}",
                           file=sys.stderr)
         else:
-            fresh = dl.is_valid(cache_path, src_bytes, aot_mode)
+            fresh = dl.is_valid(cache_path, src_bytes, aot_mode,
+                                release=bool(release) if aot_mode else False)
             reason = None if fresh else "源码内容或缓存格式变化"
             cache_mtime = None
             try:
@@ -170,7 +173,8 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
             if fresh:
                 try:
                     ir, exc, _, _ = dl.read_eclc(
-                        cache_path, expected_aot_mode=aot_mode)
+                        cache_path, expected_aot_mode=aot_mode,
+                        expected_release=(bool(release) if aot_mode else False))
                     if verbose:
                         print(f"[cache] 命中 {cache_path}",
                               file=sys.stderr)
@@ -210,7 +214,7 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
             print(f"静态检查错误: {e}", file=sys.stderr)
             sys.exit(1)
 
-    compiler = Compiler(aot_mode=aot_mode)
+    compiler = Compiler(aot_mode=aot_mode, release=release)
     try:
         ir, exception_table = compiler.compile_program(
             program, source_path_without_file)
@@ -224,7 +228,8 @@ def compile_with_cache(content, aot_mode, cache_path, no_cache=False,
     if not no_cache and not without_check:
         try:
             dl.save_eclc(cache_path, ir, exception_table,
-                         aot_mode, src_hash)
+                         aot_mode, src_hash,
+                         release=bool(release) if aot_mode else False)
             if verbose:
                 print(f"[cache] 写入 {cache_path}", file=sys.stderr)
         except OSError as e:
@@ -275,9 +280,7 @@ def run_ecl(content, source_path=None, without_check=False,
         try:
             interp.run_bytecode(ir, exception_table)
         except EclException as e:
-            import traceback
-            traceback.print_exc()
-            print(f"运行时错误: {e}", file=sys.stderr)
+            print(f"运行时错误: {e.format_with_pos()}", file=sys.stderr)
             return None
         except Exception as e:
             print(f"内部错误: {type(e).__name__}: {e}", file=sys.stderr)
@@ -299,7 +302,7 @@ def run_ecl(content, source_path=None, without_check=False,
     try:
         interp.run_bytecode(ir, exception_table)
     except EclException as e:
-        print(f"运行时错误: {e}", file=sys.stderr)
+        print(f"运行时错误: {e.format_with_pos()}", file=sys.stderr)
         return None
     except Exception as e:
         print(f"内部错误: {type(e).__name__}: {e}", file=sys.stderr)
@@ -603,12 +606,14 @@ def compile_aot(content, source_path, args, remove_output=None):
         remove_output = getattr(args, 'remove_output', False)
     cpath = cache_path_for(source_path, aot_mode=True,
                            output_path=args.output)
+    release = bool(getattr(args, 'release', False))
     ir, exception_table = compile_with_cache(
         content, aot_mode=True, cache_path=cpath,
         no_cache=getattr(args, 'no_cache', False),
         verbose=getattr(args, 'verbose', False),
         source_path=source_path,
-        used_cache=getattr(args, 'used_cache', False))
+        used_cache=getattr(args, 'used_cache', False),
+        release=release)
 
     gen = AsmGenerator(ir, target=args.target, asm=not args.no_asm)
     asm = gen.generate()
@@ -673,32 +678,49 @@ def compile_aot(content, source_path, args, remove_output=None):
             check=True, env=env)
 
     # 3. 编译 runtime.c（需要 cl.exe；没有 cl 时使用已有的 runtime.obj）
+    #    debug / release 用两个不同的 .obj：release 版编译时加 -DECL_RELEASE，
+    #    runtime.c 里记录/打印行列号的代码根本不会编进去。
     runtime_c = ROOT_DIR / 'runtime.c'
-    runtime_obj = ROOT_DIR / 'runtime.obj'
+    if release:
+        runtime_obj = ROOT_DIR / 'runtime.release.obj'
+        other_runtime_obj = ROOT_DIR / 'runtime.obj'
+    else:
+        runtime_obj = ROOT_DIR / 'runtime.obj'
+        other_runtime_obj = ROOT_DIR / 'runtime.release.obj'
     need_rebuild = (
         not runtime_obj.exists()
         or runtime_c.stat().st_mtime > runtime_obj.stat().st_mtime
     )
+    if need_rebuild and compiler is None and not runtime_obj.exists() \
+            and other_runtime_obj.exists():
+        # 没有编译器：借另一种构建的 .obj（功能相同，只是体积略大一点）
+        print(f"警告: 找不到 clang-cl.exe / cl.exe，用 "
+              f"{other_runtime_obj.name} 代替 {runtime_obj.name}",
+              file=sys.stderr)
+        runtime_obj = other_runtime_obj
+        need_rebuild = False
     if need_rebuild:
         if compiler is not None:
+            mode_flags = ['/DECL_RELEASE'] if release else []
             # runtime.c 自带 memcpy/memset，必须无 CRT 编译（/Zl）
             if compiler.name.lower().startswith('clang-cl'):
                 # clang /O1 会对本运行时的 union/指针别名做过度优化，
                 # 导致关键字参数、默认参数等路径出错；用 /Od 保证语义正确。
                 # -fno-builtin 防止把 my_strlen 优化成未定义的 strlen。
                 cmd = [str(compiler), '/c', '/Od', '/GS-', '/Gy', '/nologo',
-                       '/Zl', '/utf-8', '-fno-builtin',
+                       '/Zl', '/utf-8', '-fno-builtin', *mode_flags,
                        str(runtime_c), f'/Fo{runtime_obj}']
             else:
                 cmd = [str(compiler), '/c', '/O1', '/GS-', '/Gy', '/RTC-',
-                       '/nologo', '/Zl', '/utf-8',
+                       '/nologo', '/Zl', '/utf-8', *mode_flags,
                        str(runtime_c), f'/Fo{runtime_obj}']
             subprocess.run(cmd, check=True, env=env)
         elif runtime_obj.exists():
-            print("警告: 找不到 clang-cl.exe / cl.exe，使用已有的 runtime.obj"
-                  "（不会重新编译 runtime.c）", file=sys.stderr)
+            print(f"警告: 找不到 clang-cl.exe / cl.exe，使用已有的 "
+                  f"{runtime_obj.name}（不会重新编译 runtime.c）",
+                  file=sys.stderr)
         else:
-            print("找不到 clang-cl.exe / cl.exe，且没有 runtime.obj；"
+            print(f"找不到 clang-cl.exe / cl.exe，且没有 {runtime_obj.name}；"
                   "请提供编译器或用 --msvc-bin 指定 MSVC 工具目录",
                   file=sys.stderr)
             sys.exit(1)
@@ -823,6 +845,11 @@ def build_parser():
                            help='强制使用现有 .eclc 缓存（即使 .ecl 已更新）')
     p_compile.add_argument('--verbose', action='store_true',
                            help='打印缓存命中/失效信息')
+    p_compile.add_argument('--release', action='store_true',
+                           help='release 构建（仅 AOT）：运行时报错不带 [行 X, 列 Y]，'
+                                'runtime.c 也按 -DECL_RELEASE 单独编译'
+                                '（runtime.release.obj），体积更小；'
+                                '默认是 debug，报错带行列号')
 
     # ---- dump ----
     p_dump = sub.add_parser('dump', help='反汇编 .eclc 为文本')
@@ -879,21 +906,23 @@ def main(argv=None):
 
         if args.source.suffix == '.eclc':
             # .eclc 是二进制，不读 text
-            run_ecl(None, source_path=args.source,
-                    without_check=args.without_check,
-                    no_cache=args.no_cache,
-                    verbose=args.verbose,
-                    allow_dll=not args.no_dll,
-                    used_cache=args.used_cache)
+            interp = run_ecl(None, source_path=args.source,
+                             without_check=args.without_check,
+                             no_cache=args.no_cache,
+                             verbose=args.verbose,
+                             allow_dll=not args.no_dll,
+                             used_cache=args.used_cache)
         else:
             content = args.source.read_text(encoding='utf-8')
-            run_ecl(content, source_path=args.source,
-                    without_check=args.without_check,
-                    no_cache=args.no_cache,
-                    verbose=args.verbose,
-                    allow_dll=not args.no_dll,
-                    used_cache=args.used_cache)
-        sys.exit(0)
+            interp = run_ecl(content, source_path=args.source,
+                             without_check=args.without_check,
+                             no_cache=args.no_cache,
+                             verbose=args.verbose,
+                             allow_dll=not args.no_dll,
+                             used_cache=args.used_cache)
+        # 运行时错误（run_ecl 返回 None）要给出非 0 退出码，
+        # 和 AOT 程序崩溃时一致（脚本/CI 才能判断失败）。
+        sys.exit(0 if interp is not None else 1)
 
     # ---- compile ----
     if args.cmd == 'compile':

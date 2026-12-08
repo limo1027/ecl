@@ -9,8 +9,10 @@ class Optimizer:
             self.constant_folding,
             self.dead_code_elimination,
         ]
+        self.passes = []
 
     def optimize(self, ir):
+
         for _ in range(2):
             for pass_fn in self.passes:
                 ir = pass_fn(ir)

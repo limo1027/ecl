@@ -41,7 +41,7 @@ BUILTIN_NAMES = {
     'int', 'i64', 'float', 'double', 'str', 'bool', 'bi', 'type', 'code',
     'len', 'range', 'list', 'tuple', 'dict', 'slice',
     'abs', 'max', 'min', 'sum', 'pow', 'sqrt', 'floor', 'ceil', 'round',
-    'random', 'free', 'clone', 'id', 'hash', 'exit',
+    'random', 'free', 'clone', 'id', 'hash', 'exit', 'chr', 'ord',
     'new_buffer', 'sizeof',
     'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
     'ZeroDivisionError', 'RuntimeError', 'NameError', 'ConstChangingError',
@@ -81,6 +81,10 @@ class Checker:
         self.dll_functions = {}
         # public 顶层函数（DLL 导出候选）
         self.exports = []
+        # 泛型模板：name -> FuncDefStmt（编译期按实参类型特化）
+        self.generic_templates = {}
+        # 正在检查的泛型函数体里的占位符名（'T'），null 表示普通函数
+        self.type_param = None
         self.source_path = source_path
     # ---------- 作用域 ----------
 
@@ -120,6 +124,10 @@ class Checker:
 
     def compatible(self, expected, actual):
         if expected is None or actual is None:
+            return True
+        # 泛型占位符：函数体里 T 的具体类型未知，一律放行（特化后再查）
+        if self.type_param and (expected == self.type_param
+                                or actual == self.type_param):
             return True
         if expected in ('any', 'unknown', 'null', 'none') \
                 or actual in ('any', 'unknown', 'null', 'none'):
@@ -169,6 +177,13 @@ class Checker:
         for stmt in program.body:
             if isinstance(stmt, DllImportStmt):
                 self._register_dll_import(stmt)
+        # 4.5) 泛型模板（放最后：白名单可能引用任意位置声明的类/struct）
+        for gname, gtempl in (getattr(program, 'generic_templates', {})
+                              or {}).items():
+            self._register_generic(gname, gtempl)
+        # 4.6) 泛型模板的函数体：占位符 T 按通配符处理，特化后再严格检查
+        for gtempl in self.generic_templates.values():
+            self._check_generic_body(gtempl)
         # 导出函数必须唯一（C ABI 没有重载；private 同名重载也不行）
         for name in self.exports:
             if len(self.function_signatures.get(name, [])) > 1:
@@ -315,6 +330,23 @@ class Checker:
                     bases = [prefix + b if b in module_classes else b
                              for b in s.bases]
                 self._register_class_info(s, new_name, bases)
+
+        # 模块里的泛型模板：名字同样按 import 规则扁平化
+        for gname, gtempl in (getattr(mod_program, 'generic_templates', {})
+                              or {}).items():
+            if stmt.names:
+                if gname not in from_names:
+                    continue
+                new_name = from_names[gname]
+                gtempl.type_whitelist = [from_names.get(t, t)
+                                         for t in gtempl.type_whitelist]
+            else:
+                new_name = prefix + gname
+                gtempl.type_whitelist = [
+                    prefix + t if t in module_classes else t
+                    for t in gtempl.type_whitelist]
+            gtempl.name = new_name
+            self._register_generic(new_name, gtempl)
 
     def _collect_labels(self, stmts):
         for s in stmts:
@@ -601,7 +633,167 @@ class Checker:
                 return
         sigs.append(sig)
 
+    def _register_generic(self, name, templ):
+        """登记并校验一个泛型模板（不生成普通函数签名）。
+
+        泛型模板不是普通函数：调用方必须在编译期按实参类型选出 T 的具体类型，
+        所以这里只做「声明合法」和「不与已有名字冲突」的检查。
+        """
+        line, col = templ.line, templ.col
+        if not templ.is_generic:
+            raise CheckError(f"'{name}' 不是泛型模板", line=line, col=col)
+        if name in self.generic_templates:
+            raise CheckError(f"泛型模板 '{name}' 重复声明", line=line, col=col)
+        if name in BUILTIN_NAMES:
+            raise CheckError(
+                f"泛型模板 '{name}' 与内置名冲突", line=line, col=col)
+        if name in self.function_signatures:
+            raise CheckError(
+                f"泛型模板 '{name}' 与普通函数重名（泛型不支持重载）",
+                line=line, col=col)
+        if name in self.dll_functions:
+            raise CheckError(
+                f"泛型模板 '{name}' 与 dll_import 函数重名",
+                line=line, col=col)
+        if name in self.known_classes or name in self.known_structs:
+            raise CheckError(
+                f"泛型模板 '{name}' 与类/struct 重名", line=line, col=col)
+        if templ.varargs or templ.kwargs:
+            raise CheckError(
+                f"泛型函数 '{name}' 不支持 *args / **kwargs",
+                line=line, col=col)
+        if templ.visibility:
+            raise CheckError(
+                f"泛型函数 '{name}' 不能用于 DLL 导出（public）",
+                line=line, col=col)
+        for t in templ.type_whitelist:
+            if t == templ.type_param:
+                raise CheckError(
+                    f"泛型白名单不能引用占位符 '{t}'", line=line, col=col)
+            if t not in BUILTIN_TYPES and t not in self.known_classes \
+                    and t not in self.known_structs:
+                raise CheckError(
+                    f"泛型函数 '{name}' 白名单里的类型 '{t}' 未定义",
+                    line=line, col=col)
+        self.generic_templates[name] = templ
+
+    def _check_generic_call(self, expr, templ):
+        """检查 f(...) 里 f 是泛型模板的调用，返回特化后的返回类型。"""
+        tparam = templ.type_param
+        line, col = expr.line, expr.col
+        if any(isinstance(a, Starred) for a in expr.args):
+            raise CheckError(
+                f"泛型函数 '{templ.name}' 不支持 * / ** 解包",
+                line=line, col=col)
+        params = templ.params
+        pnames = [p['name'] for p in params]
+        if len(expr.args) > len(params):
+            raise CheckError(
+                f"调用泛型函数 '{templ.name}' 参数过多: 最多 {len(params)} 个，"
+                f"但给了 {len(expr.args)} 个", line=line, col=col)
+
+        supplied = {}
+        for i, a in enumerate(expr.args):
+            supplied[i] = self.check_expr(a)
+        for key, val in expr.kwargs:
+            if key not in pnames:
+                raise CheckError(
+                    f"调用泛型函数 '{templ.name}' 未知关键字参数: '{key}'",
+                    line=line, col=col)
+            idx = pnames.index(key)
+            if idx in supplied:
+                raise CheckError(
+                    f"调用泛型函数 '{templ.name}' 参数 '{key}' 重复给出",
+                    line=line, col=col)
+            supplied[idx] = self.check_expr(val)
+
+        for i, p in enumerate(params):
+            if i not in supplied and p.get('default') is None:
+                raise CheckError(
+                    f"调用泛型函数 '{templ.name}' 缺少参数 '{p['name']}'",
+                    line=line, col=col)
+
+        # 类型推不出来的实参（None / unknown）先放行：
+        # 真正的报错由 compiler 在特化时给出（它能看到更多类型信息）。
+        deferred = False
+        concrete = None
+        for i, at in supplied.items():
+            ptype = params[i].get('type')
+            if ptype == tparam:
+                if at in (None, 'unknown') or (self.type_param
+                                               and at == self.type_param):
+                    deferred = True
+                    continue
+                concrete = self._merge_generic_type(templ, concrete, at, i)
+            elif ptype and at and not self.compatible(ptype, at):
+                self.warn(
+                    f"调用泛型函数 '{templ.name}' 第 {i + 1} 个参数: 期望 "
+                    f"{ptype}，得到 {at}", expr)
+
+        if concrete is None:
+            if deferred:
+                return 'unknown'
+            raise CheckError(
+                f"泛型函数 '{templ.name}' 无法推断 {tparam} 的具体类型："
+                f"至少需要一个 {tparam} 类型的实参", line=line, col=col)
+        if concrete not in templ.type_whitelist:
+            raise CheckError(
+                f"泛型函数 '{templ.name}' 不支持类型 '{concrete}'"
+                f"（{tparam} 允许: {', '.join(templ.type_whitelist)}）",
+                line=line, col=col)
+        return concrete if templ.return_type == tparam else templ.return_type
+
+    def _merge_generic_type(self, templ, current, actual, index):
+        """把一个实参类型并进 T 的具体类型；不接受 any / 不同类型混用。"""
+        line = getattr(templ, 'line', 0)
+        col = getattr(templ, 'col', 0)
+        if actual in (None, 'any', 'unknown'):
+            raise CheckError(
+                f"TypeError: 泛型函数 '{templ.name}' 不接受 "
+                f"{actual or '未知'} 类型，请使用具体的类型",
+                line=line, col=col)
+        if current is None:
+            return actual
+        if current == actual:
+            return actual
+        if current in ('int', 'float') and actual in ('int', 'float'):
+            return 'float'
+        raise CheckError(
+            f"泛型函数 '{templ.name}' 第 {index + 1} 个参数类型不一致: "
+            f"{current} 与 {actual}（同一个 {templ.type_param} 必须是同一种具体类型）",
+            line=line, col=col)
+
+    def _check_generic_body(self, templ):
+        """检查泛型模板的函数体（占位符 T 当通配符）。"""
+        old_tparam = self.type_param
+        self.type_param = templ.type_param
+        try:
+            for p in templ.params:
+                if p.get('default') is not None:
+                    self.check_expr(p['default'])
+            self.push_scope()
+            for p in templ.params:
+                self.declare(p['name'], p.get('type'),
+                             annotated=bool(p.get('type')), node=templ)
+            old_return = self.current_return_type
+            self.current_return_type = templ.return_type
+            self.in_function += 1
+            try:
+                self._check_function_block(templ.body)
+            finally:
+                self.in_function -= 1
+                self.current_return_type = old_return
+                self.pop_scope()
+        finally:
+            self.type_param = old_tparam
+
     def check_function_def(self, stmt):
+        if stmt.is_generic:
+            # 顶层泛型模板不进 body（Parser 已单独收进 generic_templates），
+            # 走到这里说明写在了函数/类/分支里面。
+            raise CheckError(
+                "泛型函数只能在顶层定义",
+                line=stmt.line, col=stmt.col)
         self._register_signature(stmt)
         # 默认值在定义处求值（在函数作用域之外），先单独检查一遍
         for p in stmt.params:
@@ -664,6 +856,10 @@ class Checker:
             self.in_class -= 1
 
     def check_method_def(self, method_stmt, base_names=()):
+        if method_stmt.is_generic:
+            raise CheckError(
+                "泛型函数只能在顶层定义（不能写在类里）",
+                line=method_stmt.line, col=method_stmt.col)
         self._register_signature(method_stmt)
         # 默认值在类定义处求值（此时 self 还不存在），单独检查
         for p in method_stmt.params:
@@ -807,7 +1003,7 @@ class Checker:
             # x is Type / x is not Type：和 match case <类型> 同一套类型名
             self.check_expr(expr.value)
             name = expr.type_name
-            if name not in MATCH_TYPE_NAMES \
+            if name != self.type_param and name not in MATCH_TYPE_NAMES \
                     and name not in BUILTIN_TYPES \
                     and name not in BUILTIN_NAMES \
                     and name not in self.known_classes \
@@ -1124,6 +1320,10 @@ class Checker:
                     "sizeof(x) 需要 1 个参数",
                     line=expr.line, col=expr.col)
             return None
+
+        gtempl = self.generic_templates.get(fname)
+        if gtempl is not None:
+            return self._check_generic_call(expr, gtempl)
 
         dll_decl = self.dll_functions.get(fname)
         if dll_decl is not None:

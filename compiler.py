@@ -16,6 +16,7 @@ from class_and_vars import (
     NULL, UNKNOWN, I64
 )
 from struct_layout import compute_layouts
+import copy
 import pathlib
 import re
 from decimal import Decimal
@@ -51,7 +52,7 @@ class Compiler:
     # AOT 后端（asm.py）已经支持的指令
     BUILTIN_CALLS = {'print', 'str', 'len',
                      'int', 'float', 'bool',
-                     'type', 'range', 'free'}
+                     'type', 'range', 'free', 'chr', 'ord'}
 
     # 只由解释器 VM 实现的内置函数
     VM_BUILTINS = {
@@ -73,14 +74,16 @@ class Compiler:
         'random': None, 'clone': None, 'id': 'int', 'hash': 'int',
         'exit': 'none', 'code': 'code',
         'new_buffer': 'buffer', 'sizeof': 'int',
+        'chr': 'str', 'ord': 'int',
     }
 
     BASIC_TYPES = {'int', 'i64', 'float', 'double', 'str', 'bool'}
 
-    def __init__(self, parent=None, aot_mode=False):
+    def __init__(self, parent=None, aot_mode=False, release=False):
         self._parent = parent
         if parent is not None:
             self.aot_mode = parent.aot_mode
+            self.release = parent.release
             self.var_types = dict(parent.var_types)
             self.func_sigs = parent.func_sigs
             self.func_names = parent.func_names
@@ -91,6 +94,8 @@ class Compiler:
             self.class_info = parent.class_info
         else:
             self.aot_mode = aot_mode
+            # release：AOT 构建里去掉运行时错误的行列号（不发 pos 指令）
+            self.release = release
             self.var_types = {}
             self.func_sigs = {}
             self.func_names = set()
@@ -100,6 +105,11 @@ class Compiler:
             self.classes_with_asm = set()
             self.class_info = {}
             self.fallthrough = False
+            # 泛型模板：name -> FuncDefStmt
+            self.generic_templates = {}
+            # 已经特化出来的函数：(泛型名, 具体类型) -> 特化后的函数名
+            self.specialized = {}
+            self.specialize_depth = 0
         self.code = []
         self.exception_table = []
         self.temp_counter = 0
@@ -257,6 +267,9 @@ class Compiler:
 
     # ---------- 入口 ----------
     def compile_program(self, program, dir_name=None):
+        # 泛型模板：主文件 + import 进来的模块（名字按 import 规则扁平化）
+        self.generic_templates = {}
+
         def load_module_ast(module_name):
             """加载模块 AST，每次调用都重新读取和解析文件"""
             # 搜索模块文件
@@ -297,7 +310,8 @@ class Compiler:
                 else:
                     resolved_body.append(stmt)
 
-            return resolved_body, own_class_names
+            return (resolved_body, own_class_names,
+                    dict(mod_program.generic_templates or {}))
 
         def resolve_import(import_stmt):
             """处理单个 import 或 from-import，返回要注入 AST 的语句列表"""
@@ -307,7 +321,7 @@ class Compiler:
             loaded = load_module_ast(module_name)
             if loaded is None:
                 return []
-            mod_body, own_class_names = loaded
+            mod_body, own_class_names, mod_generics = loaded
 
             # 建立别名映射
             # e.g., from math import cube as c -> {"cube": "c"}
@@ -352,6 +366,22 @@ class Compiler:
                 else:
                     expanded_body.append(stmt)
 
+            # 模块里的泛型模板：名字同样按 import 规则扁平化
+            for gname, gtempl in mod_generics.items():
+                if import_stmt.names:
+                    if gname not in from_imports:
+                        continue
+                    new_name = from_imports[gname]
+                    gtempl.type_whitelist = [from_imports.get(t, t)
+                                             for t in gtempl.type_whitelist]
+                else:
+                    new_name = prefix + gname
+                    gtempl.type_whitelist = [
+                        prefix + t if t in own_class_names else t
+                        for t in gtempl.type_whitelist]
+                gtempl.name = new_name
+                self.generic_templates[new_name] = gtempl
+
             return expanded_body
 
         # ---------- 主循环：处理顶层 AST ----------
@@ -363,6 +393,11 @@ class Compiler:
                 new_body.append(stmt)
 
         program.body = new_body
+
+        # 主文件里的泛型模板（Parser 已从 body 里摘出来）
+        for gname, gtempl in (getattr(program, 'generic_templates', {})
+                              or {}).items():
+            self.generic_templates[gname] = gtempl
 
         # ---------- 收集带 __asm__ 的类（@@ 编译期内联路由用） ----------
         # 必须先于 compile_block：类可能写在 @@ 之后，而路由只认类自身的
@@ -462,9 +497,25 @@ class Compiler:
         finally:
             del self.using_stack[saved:]
 
+    def _emit_pos(self, line, col):
+        """运行时错误定位指令。
+
+        debug（默认）：发 ('pos', 行, 列)，报错时带 [行 X, 列 Y]。
+        release（仅 AOT）：整条指令都不发，报错只有类型和消息，代码更小更快。
+        """
+        if not line:
+            return
+        if self.aot_mode and self.release:
+            return
+        self.emit('pos', line, col)
+
     def compile_stmt(self, stmt):
         if self.int_mode:
             return self.compile_stmt_int(stmt)
+
+        # 运行时错误定位：每条语句（和调用/下标）前记一下位置，
+        # VM 存在 self.cur_line/cur_col，AOT 走 runtime_set_pos。
+        self._emit_pos(getattr(stmt, 'line', 0), getattr(stmt, 'col', 0))
 
         if isinstance(stmt, ExprStmt):
             self.compile_expr(stmt.expr)
@@ -675,7 +726,163 @@ class Compiler:
 
     # ---------- 函数 ----------
 
+    def _generic_templates(self):
+        """泛型模板表挂在根编译器上（子编译器共享同一份）。"""
+        return self._root().generic_templates
+
+    # ---------- 泛型特化 ----------
+
+    # 特化嵌套层数上限：泛型之间互相递归（类型还会变）时防止死循环
+    GENERIC_MAX_DEPTH = 50
+
+    # AST 里表示「类型名」的字段：特化时只替换这些字段，不碰字符串字面量
+    TYPE_FIELDS = ('type_name', 'return_type', 'varargs_type', 'kwargs_type')
+
+    def _merge_generic_type(self, templ, current, actual, node):
+        """把一个实参类型并进泛型占位符的具体类型。"""
+        if actual in (None, 'any', 'unknown'):
+            raise CompileError(
+                f"泛型函数 '{templ.name}' 不接受 {actual or '未知'} 类型，"
+                f"请使用具体的类型", node)
+        if current is None:
+            return actual
+        if current == actual:
+            return actual
+        if current in ('int', 'float') and actual in ('int', 'float'):
+            # int + float 混着传时按 float 特化
+            return 'float'
+        raise CompileError(
+            f"泛型函数 '{templ.name}' 的参数类型不一致: {current} 与 {actual}"
+            f"（同一个 {templ.type_param} 必须是同一种具体类型）", node)
+
+    def _substitute_types(self, node, tparam, concrete):
+        """深拷贝出来的 AST 里，把所有 T 类型的字段替换成具体类型。"""
+        if node is None or isinstance(node, (str, int, float, bool)):
+            return
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                self._substitute_types(item, tparam, concrete)
+            return
+        if isinstance(node, dict):
+            for key, val in list(node.items()):
+                if key == 'type' and val == tparam:
+                    node[key] = concrete
+                else:
+                    self._substitute_types(val, tparam, concrete)
+            return
+        fields = getattr(node, '__dataclass_fields__', None)
+        if fields:
+            for fname in fields:
+                if fname in ('line', 'col'):
+                    continue
+                val = getattr(node, fname, None)
+                if fname in self.TYPE_FIELDS and isinstance(val, str):
+                    if val == tparam:
+                        setattr(node, fname, concrete)
+                else:
+                    self._substitute_types(val, tparam, concrete)
+
+    def _specialize_generic(self, fname, templ, concrete, node):
+        """拿到（或首次生成）f 的特化函数名，返回 (特化函数名, 返回类型)。"""
+        root = self._root()
+        spec_name = f"{fname}__{concrete}"
+        key = (fname, concrete)
+        ret_type = concrete if templ.return_type == templ.type_param \
+            else templ.return_type
+        if key in root.specialized:
+            return spec_name, ret_type
+        if root.specialize_depth >= self.GENERIC_MAX_DEPTH:
+            raise CompileError(
+                f"泛型特化层级过深（超过 {self.GENERIC_MAX_DEPTH} 层）："
+                f"检查 '{fname}' 是否在泛型之间互相递归调用", node)
+        # 先登记再编函数体：函数体里递归调用自己时直接命中缓存
+        root.specialized[key] = spec_name
+        clone = copy.deepcopy(templ)
+        clone.name = spec_name
+        clone.type_param = None
+        clone.type_whitelist = []
+        self._substitute_types(clone, templ.type_param, concrete)
+        root.func_names.add(spec_name)
+        root.func_sigs.setdefault(spec_name, []).append((
+            [p.get('type') for p in clone.params],
+            clone.return_type,
+        ))
+        root.specialize_depth += 1
+        try:
+            root.compile_func_def(clone)
+        finally:
+            root.specialize_depth -= 1
+        return spec_name, ret_type
+
+    def compile_generic_call(self, expr, fname):
+        """f(args...) 里 f 是泛型模板：按实参类型特化成普通函数再 call。"""
+        templ = self._generic_templates()[fname]
+        line, col = expr.line, expr.col
+        if any(isinstance(a, Starred) for a in expr.args):
+            raise CompileError(
+                f"泛型函数 '{fname}' 不支持 * / ** 解包", expr)
+        args = [self.compile_expr(a) for a in expr.args]
+        kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
+        params = templ.params
+        pnames = [p['name'] for p in params]
+        if len(args) > len(params):
+            raise CompileError(
+                f"调用泛型函数 '{fname}' 参数过多: 最多 {len(params)} 个，"
+                f"但给了 {len(args)} 个", expr)
+        supplied = {}
+        for i, src in enumerate(args):
+            at = self.get_type(src) or self._static_type(expr.args[i])
+            supplied[i] = at
+        for key, src in kwargs.items():
+            if key not in pnames:
+                raise CompileError(
+                    f"调用泛型函数 '{fname}' 未知关键字参数: '{key}'", expr)
+            kw_expr = next(v for k, v in expr.kwargs if k == key)
+            supplied[pnames.index(key)] = \
+                self.get_type(src) or self._static_type(kw_expr)
+        for i, p in enumerate(params):
+            if i not in supplied and p.get('default') is None:
+                raise CompileError(
+                    f"调用泛型函数 '{fname}' 缺少参数 '{p['name']}'", expr)
+        concrete = None
+        for i, at in supplied.items():
+            if params[i].get('type') != templ.type_param:
+                continue
+            concrete = self._merge_generic_type(templ, concrete, at, expr)
+        if concrete is None:
+            raise CompileError(
+                f"泛型函数 '{fname}' 无法推断 {templ.type_param} 的具体类型："
+                f"至少需要一个 {templ.type_param} 类型的实参", expr)
+        if concrete not in templ.type_whitelist:
+            raise CompileError(
+                f"泛型函数 '{fname}' 不支持类型 '{concrete}'"
+                f"（{templ.type_param} 允许: "
+                f"{', '.join(templ.type_whitelist)}）", expr)
+        spec_name, ret_type = self._specialize_generic(
+            fname, templ, concrete, expr)
+        # 实参按特化后的参数类型做一次转换（T 已经变成具体类型）：
+        # max2(4, 2.5) 特化成 max2__float，4 要先转成 float。
+        def spec_param_type(i):
+            if i >= len(params):
+                return None
+            ptype = params[i].get('type')
+            return concrete if ptype == templ.type_param else ptype
+
+        args = [self._maybe_convert(src, spec_param_type(i))
+                if spec_param_type(i) else src
+                for i, src in enumerate(args)]
+        kwargs = {k: (self._maybe_convert(src, spec_param_type(pnames.index(k)))
+                      if spec_param_type(pnames.index(k)) else src)
+                  for k, src in kwargs.items()}
+        func = self.new_temp(None)
+        self.emit('var', func, spec_name)
+        t = self.new_temp(ret_type)
+        self.emit('call', t, func, args, kwargs)
+        return t
+
     def compile_func_def(self, stmt):
+        if stmt.is_generic:
+            raise CompileError("泛型函数只能在顶层定义", stmt)
         self.func_names.add(stmt.name)
         captured = set()
         self._collect_last_attrs(stmt.body, captured)
@@ -1724,6 +1931,8 @@ class Compiler:
             return val
 
         if isinstance(expr, Call):
+            # 调用点位置：报错时能指到具体是哪一行哪一列的调用
+            self._emit_pos(getattr(expr, 'line', 0), getattr(expr, 'col', 0))
             if (isinstance(expr.func, Variable)
                     and expr.func.name == 'code'
                     and len(expr.args) == 1 and not expr.kwargs
@@ -1753,6 +1962,10 @@ class Compiler:
                 return t
 
             has_spread = any(isinstance(a, Starred) for a in expr.args)
+            # 泛型模板调用：先按实参类型特化成普通函数，再走普通 call
+            if isinstance(expr.func, Variable) \
+                    and expr.func.name in self._generic_templates():
+                return self.compile_generic_call(expr, expr.func.name)
             # 基类内建异常的 __init__：Python 里 super().__init__(msg) 的写法。
             # ECL 没有 args 元组，就记到实例的隐藏属性 __exc_text__ 上，
             # 类没定义 __str__ 时用它当 str(实例) 的结果。
@@ -1921,6 +2134,8 @@ class Compiler:
             return t
 
         if isinstance(expr, Subscript):
+            # 下标位置：越界/缺 key 时能指到具体的 a[i] 表达式
+            self._emit_pos(getattr(expr, 'line', 0), getattr(expr, 'col', 0))
             obj = self.compile_expr(expr.obj)
             idx = self.compile_expr(expr.index)
             t = self.new_temp(None)
@@ -1979,7 +2194,68 @@ class Compiler:
             sigs = self.func_sigs.get(func.name)
             if sigs:
                 return sigs[0][1]
+            # 类构造调用 Pt(1, 2)：值类型就是 Pt（泛型实参推断要用）
+            if func.name in self.known_classes:
+                return func.name
             return self.BUILTIN_RET_TYPES.get(func.name)
+        return None
+
+    def _static_type(self, expr):
+        """尽量从 AST 静态推断表达式类型（编译期泛型实参用）。"""
+        if expr is None:
+            return None
+        if isinstance(expr, Literal):
+            return self._infer_literal_type(expr.value)
+        if isinstance(expr, Variable):
+            return self.var_types.get(expr.name)
+        if isinstance(expr, IsCheck):
+            return 'bool'
+        if isinstance(expr, Call):
+            if isinstance(expr.func, Variable):
+                name = expr.func.name
+                sigs = self.func_sigs.get(name)
+                if sigs:
+                    return sigs[0][1]
+                if name in self.known_classes:
+                    return name
+                if name in self._generic_templates():
+                    ret = self._generic_templates()[name].return_type
+                    if ret and ret == self._generic_templates()[name].type_param:
+                        return None
+                    return ret
+                return self.BUILTIN_RET_TYPES.get(name)
+            return None
+        if isinstance(expr, ListExpr):
+            return 'list'
+        if isinstance(expr, TupleExpr):
+            return 'tuple'
+        if isinstance(expr, DictExpr):
+            return 'dict'
+        if isinstance(expr, RangeExpr):
+            return 'list'
+        if isinstance(expr, Unary):
+            if expr.op in ('!', 'not'):
+                return 'bool'
+            return self._static_type(expr.right)
+        if isinstance(expr, Binary):
+            if expr.op in ('==', '=', '!=', '<', '>', '<=', '>=',
+                           'and', 'or'):
+                return 'bool'
+            lt = self._static_type(expr.left)
+            rt = self._static_type(expr.right)
+            if expr.op == '+' and lt == 'str' and rt == 'str':
+                return 'str'
+            numeric = ('int', 'i64', 'i32', 'float', 'double')
+            if lt in numeric and rt in numeric:
+                for t in ('double', 'float', 'i64', 'i32'):
+                    if t in (lt, rt):
+                        return t
+                return 'int'
+            return None
+        if isinstance(expr, IfExpr):
+            t1 = self._static_type(expr.then_expr)
+            t2 = self._static_type(expr.else_expr)
+            return t1 if t1 == t2 else (t1 or t2)
         return None
 
     @staticmethod

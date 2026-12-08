@@ -215,6 +215,50 @@ end
 6. 函数重载
 同名函数，如果参数类型不同，不会覆盖，而是重载。
 
+7. 泛型函数（编译期特化）
+def T[int, float] max2(T a, T b) -> T:
+    if a > b:
+        return a
+    end
+    return b
+end
+
+print(max2(3, 7))        # 自动特化成 max2__int
+print(max2(2.5, 1.5))    # 自动特化成 max2__float
+
+* 语法
+  - def 后面先写占位符名字 T，再写方括号白名单 [int, float]，然后才是函数名。
+  - 白名单是 T 允许被特化成哪些具体类型，只能是具体类型：
+    int / i64 / float / double / str / bool / 类名 / struct 名。
+    any / unknown / none / null 和占位符自己不能进白名单。
+  - 参数、返回值和函数体里的局部变量都可以用 T：
+        def T[int, float] sum3(T a, T b, T c) -> T:
+            T tmp <- a + b
+            return tmp + c
+        end
+
+* 特化规则
+  - 调用时按实参类型决定 T，生成 f__int / f__float 这样的**普通函数**，
+    同一个特化只生成一次，之后复用。
+  - int 和 float 混着传（例如 max2(4, 2.5)）按 float 特化，int 实参先转 float。
+  - 同一个 T 的所有实参必须是同一种具体类型（int + float 除外）：
+    max2(1, "a") 是编译错误。
+  - T 不能是 any / unknown：类型推不出来时编译器直接报错，不做隐式转换。
+  - 实参类型必须可推断（字面量、带类型的变量、已知返回值的调用、类构造等）；
+    推不出来时请先赋给带类型的变量。
+
+* 限制
+  - 泛型函数只能在顶层定义，不能写在类里/函数里。
+  - 不支持重载、*args/**kwargs、public 导出（DLL 导出）。
+  - 泛型函数体内部的类型检查放宽（T 具体类型未知），特化后会按具体类型
+    重新编译一遍；所以真正的类型错误由编译期特化那一遍兜底。
+  - 泛型之间可以互相调用（包括递归），特化层级超过 50 层报错。
+
+* 编译器/缓存
+  - 特化发生在编译期（.eclc 里只有 f__int / f__float，没有模板），
+    解释执行和 AOT 走同一份特化结果；AOT 下就是普通裸函数，零装箱。
+  - AOT 与解释器的结果逐字节一致（见 test16，负例 test17/test18）。
+
 ================================================================
 六、 面向对象 (类)
 ================================================================
@@ -621,7 +665,10 @@ end
   list(any) -> list
   tuple(any) -> tuple
   dict(any) -> dict
+  chr(int) -> str             码点转字符串（UTF-8，如 chr(65) == "A"；chr(0) 在 AOT 下不支持）
+  ord(str) -> int             字符串第一个码点的值（如 ord("A") == 65）
   list.append(any) -> none    列表尾插
+  list.clear() -> none        清空列表
   dict.get(any key, any default = none) -> any
   dict.keys() -> list
   dict.values() -> list
@@ -838,3 +885,26 @@ python main.py compile test.ecl --target dll    # 生成 .dll
       「类存在且实现 __exec__ 或 __asm__」。
     - import 扁平命名约定与 @@ 一致：模块成员以「模块名_成员名」暴露，
       不使用点号访问。
+
+15. 运行时错误定位（行号 / 列号）:
+    - 未捕获的运行时错误会带出错位置：
+        解释器: 运行时错误: [行 2, 列 8] IndexError: list index out of range
+        AOT   : Unhandled Exception: [行 2, 列 8] IndexError: list index out of range
+    - 位置指向实际出错的那条语句 / 那个调用或下标表达式（不是函数入口），
+      在函数、方法、循环、分支里都会指到里面的具体源码行。
+    - 实现：编译器在每条语句、每个调用和下标表达式前发一条 ('pos', 行, 列)；
+      解释器把它记在 VM 上、异常抛出时补进异常对象；AOT 生成
+      runtime_set_pos 调用，由运行时在崩溃时打印。
+    - str(e)（ECL 代码里拿到的异常文本）不受影响，仍是「类型: 消息」，
+      行列号只出现在程序崩溃的那行报错里。
+    - debug / release（仅 AOT 编译）：
+        python ecl.py compile x.ecl              # debug（默认）：报错带 [行 X, 列 Y]
+        python ecl.py compile x.ecl --release    # release：报错不带行列号
+      release 下编译器根本不发 ('pos', 行, 列) 指令，所以既没有
+      runtime_set_pos 调用，也没有位置信息（体积/速度略优）。
+      runtime.c 也会用 -DECL_RELEASE 单独编一份（runtime.release.obj），
+      记录/打印行列号的代码整块不编进去。
+      解释执行（run）始终是 debug，等价于带行列号。
+      .eclc 缓存会把 release 记进 header flags（bit1），debug/release
+      缓存不会互相混用。
+    - 退出码：解释器 run 遇到运行时错误退出码为 1，和 AOT 程序崩溃一致。

@@ -326,8 +326,19 @@ class FuncDefStmt(Stmt):
     return_type: Optional[str] = None
     visibility: Optional[str] = None
     varargs_index: Optional[int] = None
+    # 泛型模板：def T[int, float] f(T a, T b) -> T
+    #   type_param     -> 'T'（占位符名字）
+    #   type_whitelist -> ['int', 'float']（允许特化成的具体类型）
+    # 普通函数这两个字段都是空的；泛型模板不放进 Program.body，
+    # 而是放进程序 Program.generic_templates。
+    type_param: Optional[str] = None
+    type_whitelist: List[str] = field(default_factory=list)
     line: int = 0
     col: int = 0
+
+    @property
+    def is_generic(self):
+        return self.type_param is not None
 
 
 @dataclass
@@ -536,6 +547,8 @@ class DecoratorStmt(Stmt):
 @dataclass
 class Program:
     body: List[Stmt]
+    # 泛型模板：name -> FuncDefStmt（不进 body，编译期按实参类型特化）
+    generic_templates: dict = field(default_factory=dict)
 
 
 # ============================================================

@@ -8,7 +8,8 @@ class AsmGenerator:
     """IR -> MASM 64 位汇编（Windows x64 ABI，无 CRT）"""
 
     BUILTIN_CALLS = {'print', 'str', 'len',
-                     'int', 'float', 'bool', 'type', 'range'}
+                     'int', 'float', 'bool', 'type', 'range',
+                     'chr', 'ord'}
     SCALAR_TYPES = {'int', 'i64', 'i32', 'float',
                     'double', 'str', 'bool', 'cstr', 'ptr'}
     BINOP_MAGIC = {
@@ -157,6 +158,7 @@ class AsmGenerator:
                 'runtime_eq', 'runtime_ne', 'runtime_lt', 'runtime_gt',
                 'runtime_le', 'runtime_ge', 'runtime_print',
                 'runtime_write', 'runtime_write_space', 'runtime_truthy',
+                'runtime_chr', 'runtime_ord',
                 'runtime_new_function', 'runtime_func_set_defaults',
                 'runtime_call', 'runtime_str', 'runtime_len', 'runtime_int',
                 'runtime_float', 'runtime_bool', 'runtime_type',
@@ -188,7 +190,7 @@ class AsmGenerator:
                 'runtime_free_attr', 'runtime_make_ref_slot', 'runtime_deref',
                 'runtime_buffer_address', 'runtime_struct_new',
                 'runtime_func_captures', 'runtime_cap_get', 'runtime_cap_set',
-                'runtime_method_captures']:
+                'runtime_method_captures', 'runtime_set_pos']:
             self.emit(f"EXTERN {name}:PROC")
 
         self.emit("")
@@ -568,6 +570,8 @@ class AsmGenerator:
         elif kind == 'label':
             _, label = op
             self.emit(f"{label}:")
+        elif kind == 'pos':
+            self.gen_pos(op)
         elif kind == 'halt':
             self.emit("    xor eax, eax\n    leave\n    ret")
 
@@ -891,6 +895,9 @@ class AsmGenerator:
             return
         if kind in ('struct_def', 'dll_import', 'exports'):
             return
+        if kind == 'pos':
+            self.gen_pos(op)
+            return
         if kind == 'const':
             self.gen_const(op)
         elif kind == 'var':
@@ -1167,6 +1174,14 @@ class AsmGenerator:
                 f"    mov rax, {value}\n"
                 f"    mov qword ptr [rbp{off + 8}], rax")
 
+    def gen_pos(self, op):
+        """运行时错误定位：把当前语句/调用的行列号告诉运行时。"""
+        _, line, col = op
+        self.emit(
+            f"    mov ecx, {line}\n"
+            f"    mov edx, {col}\n"
+            f"    call runtime_set_pos")
+
     def gen_const(self, op):
         _, dest, value = op
         off = self.alloc_temp(dest)
@@ -1346,43 +1361,70 @@ class AsmGenerator:
         offd = self.alloc_temp(dest)
         runtime_label = self.new_label("runtime")
         end_label = self.new_label("end")
+
         if kind in ('add', 'sub', 'mul', 'lt', 'gt', 'le', 'ge', 'eq', 'ne'):
-            self.emit(f"    mov rax, qword ptr [rbp{off1}]")
-            self.emit(f"    test rax, rax")
-            self.emit(f"    jnz {runtime_label}")
-            self.emit(f"    mov rcx, qword ptr [rbp{off2}]")
-            self.emit(f"    test rcx, rcx")
-            self.emit(f"    jnz {runtime_label}")
-            self.emit(f"    mov rax, qword ptr [rbp{off1 + 8}]")
+            # fast path 前提：两个操作数都是 tag=0 的简单值（< 2^64）
+            self.emit(f" mov rax, qword ptr [rbp{off1}]")
+            self.emit(f" test rax, rax")
+            self.emit(f" jnz {runtime_label}")
+            self.emit(f" mov rcx, qword ptr [rbp{off2}]")
+            self.emit(f" test rcx, rcx")
+            self.emit(f" jnz {runtime_label}")
+            self.emit(f" mov rax, qword ptr [rbp{off1 + 8}]")
+
             if kind == 'add':
-                self.emit(f"    add rax, qword ptr [rbp{off2 + 8}]")
+                ok_label = self.new_label("ok")
+                self.emit(f" add rax, qword ptr [rbp{off2 + 8}]")
+                # CF 置位 = 和超出 2^64，tag=0 双字表示不了 → runtime
+                self.emit(f" jc {runtime_label}")
+                self.emit(f" mov qword ptr [rbp{offd}], 0")
+                self.emit(f" mov qword ptr [rbp{offd + 8}], rax")
+                self.emit(f" jmp {end_label}")
             elif kind == 'sub':
-                self.emit(f"    sub rax, qword ptr [rbp{off2 + 8}]")
+                # 借位 = 结果为负，tag=0 双字存不了负数 → runtime
+                self.emit(f" sub rax, qword ptr [rbp{off2 + 8}]")
+                self.emit(f" jc {runtime_label}")
+                self.emit(f" mov qword ptr [rbp{offd}], 0")
+                self.emit(f" mov qword ptr [rbp{offd + 8}], rax")
+                self.emit(f" jmp {end_label}")
             elif kind == 'mul':
-                self.emit(f"    imul rax, qword ptr [rbp{off2 + 8}]")
+                ok_label = self.new_label("ok")
+                self.emit(f" mov r10, qword ptr [rbp{off2 + 8}]")
+                # 无符号 128 位乘，RDX:RAX 是完整积
+                self.emit(f" mul r10")
+                # RDX 非零 = 积超出 2^64，tag=0 双字表示不了 → runtime
+                # 注意：绝不能把 RDX 写进 tag 槽，那是类型标记不是高字
+                self.emit(f" jnz {runtime_label}")
+                self.emit(f" mov qword ptr [rbp{offd}], 0")
+                self.emit(f" mov qword ptr [rbp{offd + 8}], rax")
+                self.emit(f" jmp {end_label}")
             else:
-                self.emit(f"    cmp rax, qword ptr [rbp{off2 + 8}]")
+                # 比较类：cmp 不丢信息，直接用
+                self.emit(f" cmp rax, qword ptr [rbp{off2 + 8}]")
                 cond = {'lt': 'setl', 'gt': 'setg', 'le': 'setle',
                         'ge': 'setge', 'eq': 'sete', 'ne': 'setne'}[kind]
-                self.emit(f"    {cond} al\n    movzx rax, al")
-            self.emit(
-                f"    mov qword ptr [rbp{offd}], "
-                f"{19 if kind in ('lt', 'gt', 'le', 'ge', 'eq', 'ne') else 0}\n"
-                f"    mov qword ptr [rbp{offd + 8}], rax\n"
-                f"    jmp {end_label}")
+                self.emit(f" {cond} al\n movzx rax, al")
+                self.emit(
+                    f" mov qword ptr [rbp{offd}], 19\n"
+                    f" mov qword ptr [rbp{offd + 8}], rax\n"
+                    f" jmp {end_label}")
+
+            # 统一的 runtime 出口：操作数原封不动还在栈上，
+            # runtime 自己重读并构造真正的 bigint
             self.emit(f"{runtime_label}:")
             self.emit(
-                f"    lea rcx, [rbp{offd}]\n"
-                f"    lea rdx, [rbp{off1}]\n"
-                f"    lea r8, [rbp{off2}]\n"
-                f"    call runtime_{kind}")
+                f" lea rcx, [rbp{offd}]\n"
+                f" lea rdx, [rbp{off1}]\n"
+                f" lea r8, [rbp{off2}]\n"
+                f" call runtime_{kind}")
             self.emit(f"{end_label}:")
-        else:  # div, floordiv, mod, pow：全部走 runtime
+        else:
+            # div, floordiv, mod, pow：全部走 runtime
             self.emit(
-                f"    lea rcx, [rbp{offd}]\n"
-                f"    lea rdx, [rbp{off1}]\n"
-                f"    lea r8, [rbp{off2}]\n"
-                f"    call runtime_{kind}")
+                f" lea rcx, [rbp{offd}]\n"
+                f" lea rdx, [rbp{off1}]\n"
+                f" lea r8, [rbp{off2}]\n"
+                f" call runtime_{kind}")
 
     def gen_bitwise(self, op, asm_op):
         _, dest, src1, src2 = op
@@ -1844,7 +1886,8 @@ class AsmGenerator:
             self.emit(
                 f"    mov qword ptr [rbp{offd}], 4\n"
                 f"    mov qword ptr [rbp{offd + 8}], 0")
-        elif kind in ('str', 'len', 'int', 'float', 'bool', 'type'):
+        elif kind in ('str', 'len', 'int', 'float', 'bool', 'type',
+                      'chr', 'ord'):
             if args:
                 aoff = self.alloc_temp(args[0])
                 self.emit(

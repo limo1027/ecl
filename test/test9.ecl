@@ -2,9 +2,10 @@
 # test9：str / list 的底层语义（解释器 与 AOT 必须一致）
 #   python ecl.py run     test/test9.ecl
 #   python ecl.py compile test/test9.ecl -o test/test9.exe && test/test9.exe
-# 覆盖：str 的 len / 下标 / 负下标 / 迭代 / list() / slice() / * 重复，
-#       以及 list * int（str 一律按 UTF-8 码点，不是字节）。
-# 期望：通过: 9 失败: 0
+# 覆盖：str 的 len / 下标 / 负下标 / 迭代 / list() / slice() / * 重复、
+#       chr/ord（码点 <-> UTF-8）、以及 list * int
+#       （str 一律按 UTF-8 码点，不是字节）。
+# 期望：通过: 12 失败: 0
 # ============================================================
 from unittest import check, finish
 
@@ -29,5 +30,11 @@ check("slice(str) 按码点且返回 str",
       slice(s, 0, 2) == "中文" and slice(s, 1, 4) == "文ab" and
       slice(s, 2, 2) == "" and slice(s, 4, 99) == "" and
       slice(s, -2, 4) == "ab")
+
+# chr / ord：码点 <-> UTF-8 字符串（bf_runner 用来自带输出字符）
+check("chr/ord 基本", chr(65) == "A" and ord("A") == 65)
+check("chr/ord 多字节 UTF-8", chr(0x4E2D) == "中" and ord("中") == 0x4E2D)
+check("chr/ord 往返（含 4 字节）",
+      ord(chr(0x1F600)) == 0x1F600 and len(chr(0x1F600)) == 1)
 
 finish()

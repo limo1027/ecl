@@ -73,6 +73,8 @@ class Interpreter:
         g['new_buffer'] = Cell(self._builtin_new_buffer)
         g['sizeof'] = Cell(self._builtin_sizeof)
         g['pop'] = Cell(self._builtin_pop)
+        g['chr'] = Cell(self._builtin_chr)
+        g['ord'] = Cell(self._builtin_ord)
         for ename in ('Exception', 'ValueError', 'TypeError', 'IndexError',
                       'KeyError', 'ZeroDivisionError', 'RuntimeError',
                       'NameError', 'AttributeError', 'ConstChangingError',
@@ -155,6 +157,12 @@ class Interpreter:
         except EOFError:
             return None
 
+    # ---------- unicode编/解码 ----------
+    def _builtin_chr(self, encoded):
+        return chr(encoded)
+
+    def _builtin_ord(self, char):
+        return ord(char)
     # ---------- 类型 ----------
 
     def _builtin_type(self, obj):
@@ -891,16 +899,18 @@ class Interpreter:
             return lambda: list(obj.values())
         if isinstance(obj, tuple) and name == 'get':
             return lambda i: obj[int(i)]
+        if name in DIV_MAP:
+            try:
+                return getattr(obj, DIV_MAP[name])
+            except AttributeError:
+                return NULL
+        # 原生类型不暴露 Python 的 dunder：否则 x[5] 会走 Python 的
+        # __getitem__（错误信息、行为都和 AOT 的 get_item 不一致）
+        if name.startswith('__') and name.endswith('__'):
+            return NULL
         try:
             return getattr(obj, name)
         except AttributeError:
-            if name in DIV_MAP:
-                try:
-                    return getattr(obj, DIV_MAP[name])
-                except AttributeError:
-                    return NULL
-            if name.startswith('__') and name.endswith('__'):
-                return NULL
             self.error(
                 f"对象没有属性 '{name}'", None, 'AttributeError')
 

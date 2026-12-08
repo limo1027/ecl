@@ -43,7 +43,7 @@ python ecl.py run example/fs_usage.ecl
 
 ```powershell
 cd test
-python test_all.py        # 对 test1..test15 各跑一遍：AOT 与解释器逐行比对
+python test_all.py        # 对 test1..test18 各跑一遍：AOT 与解释器逐行比对
 ```
 
 `test_all.py` 对每个 `testN.ecl`：`compile --remove-output -o temp/testN.exe` →
@@ -65,16 +65,19 @@ python test_all.py        # 对 test1..test15 各跑一遍：AOT 与解释器逐
 | `test/test6.ecl` | `__asm__` 综合（多实参/零实参/普通方法混用） | 6 |
 | `test/test7.ecl` | `__exec__` + `__asm__` 双模式（两条路径互斥） | 3 |
 | `test/test8.ecl` | 类方法默认参数（`__init__`/普通方法/`__str__`） | 6 |
-| `test/test9.ecl` | str 码点语义 / list·str 重复 / slice | 9 |
+| `test/test9.ecl` | str 码点语义 / list·str 重复 / slice / chr·ord | 12 |
 | `test/test10.ecl` | 下标越界 / 缺 key / 不可下标异常 | 10 |
 | `test/test11.ecl` | 负例：`__asm__` 返回 int（有 `-> str` 注解） | 期望编译失败 |
 | `test/test12.ecl` | 负例：`__asm__` 返回 int（无注解，A3 兜底） | 期望编译失败 |
 | `test/test13.ecl` | 默认参数（字面量 / `None` / 表达式 / 类方法） | 10 |
 | `test/test14.ecl` | 自定义异常类型（raise / except / 基类链 / `as e`） | 16 |
 | `test/test15.ecl` | `is` / `is not`（isinstance 语义，内置类型 + 类链 + 异常） | 50 |
+| `test/test16.ecl` | 泛型函数（编译期特化成 `max2__int` / `max2__float`） | 30 |
+| `test/test17.ecl` | 负例：泛型函数拒绝 `any` 实参 | 期望编译失败 |
+| `test/test18.ecl` | 负例：实参类型不在泛型白名单里 | 期望编译失败 |
 
-另外 `self-hosting/` 下是用 ECL 重写工具链的移植（见 `self-hosting/README.md`），
-`python self-hosting/test_token_parse.py` 会把 ECL 版词法器与 Python 版逐
+另外 `self_hosting/` 下是用 ECL 重写工具链的移植（见 `self_hosting/README.md`），
+`python self_hosting/test_token_parse.py` 会把 ECL 版词法器与 Python 版逐
 token 对比。
 
 `test1` ～ `test10` 的测试类都同时写了 `__exec__`（解释执行走它）和
@@ -109,6 +112,75 @@ token 对比。
   `asm.py::_emit_defaults_array` / `vm.py::_resolve_defaults` 负责把它落到
   栈数组 / `EclFunction.defaults`。所以默认值可以是 `g + 1`、`f()` 之类，
   语义和 Python 一样「只算一次」。带默认参数的函数不做 int 特化。
+
+### 泛型函数（编译期特化）
+
+`def T[int, float] max2(T a, T b) -> T:` 是模板，不进 `Program.body`，而是放在
+`Program.generic_templates` 里（解析器在 `parse()` 顶层就把它摘出去了）。
+调用点 `max2(3, 7)` 由 `compiler.compile_generic_call` 处理：
+
+1. 先编译实参，拿到每个实参的编译期类型（`get_type` / `_static_type` 兜底）；
+2. 并进占位符 `T` 的具体类型（int+float → float；`any`/推理失败直接报错），
+   再和白名单比对；
+3. `_specialize_generic` 用 `copy.deepcopy` 克隆模板，`_substitute_types` 只替换
+   AST 里的**类型字段**（`type_name` / `return_type` / params 的 `type` …），
+   不碰字符串字面量，然后把函数改名成 `max2__int` 交给 `compile_func_def`；
+4. 特化结果按 `(泛型名, 具体类型)` 缓存，先登记再编函数体，所以递归/互相调用
+   都命中同一份特化，不会无限展开（超过 50 层报「泛型特化层级过深」）。
+
+生成的特化函数落在**根**编译器（`_root()`）的顶层 IR 里，所以从任何函数体里
+第一次用到时都会被定义在所有后续代码之前执行。`.eclc` 里存的就是特化后的普通
+函数（`IR_VERSION` 因此 +1 到 5，新增 `pos` 指令后又到 6），解释执行和 AOT
+共用同一份特化结果；AOT 下
+它们就是普通 `func`，走裸汇编。
+
+另外把 AOT 的**函数入口参数转换**修对了：`asm.py` 在函数入口对声明了
+`float`/`bool`/`int` 等类型的参数发 `runtime_convert`，且 out 与 src 是同一个
+栈槽；`runtime_convert` 以前先改标签再读标签，导致 `f(float x)` 收到 int 时
+拿到的是「整数位模式当 double 看」（`half(4)` 输出 `2e-323`）。现在
+`runtime_convert` / `runtime_float` / `runtime_bool` 都先把源值拷一份再写结果。
+
+### 运行时错误定位（行号 / 列号）
+
+- 编译器在**每条语句**、以及每个**调用 / 下标表达式**前发一条 `('pos', 行, 列)`
+  IR 指令（`compile_stmt` / `compile_expr` 的 Call、Subscript 分支）。
+- 解释器：`VM` 执行 `pos` 时记下 `cur_line` / `cur_col`；`VM.run` 捕获
+  `EclException` 时调用 `e.set_position(...)` 补上位置（异常构造时还不知道位置）。
+  `EclException.__str__` 保持「类型: 消息」，位置只在 `format_with_pos()` 里出现，
+  由 `ecl.py` 打印崩溃行时使用——这样 ECL 代码里的 `str(e)` 仍与 AOT 一致。
+- AOT：`asm.py::gen_pos` 生成 `runtime_set_pos(line, col)` 调用；`runtime.c` 记录
+  `cur_line` / `cur_col`，`runtime_raise_error` 与 `report_unhandled` 打印
+  `[行 X, 列 Y] `。`write_pos()` 用 `itoa10` 拼数字，中文部分按 UTF-8 字节数写。
+- 输出形态（两端一致，前缀各按自己的风格）：
+  - 解释器 `运行时错误: [行 2, 列 8] IndexError: list index out of range`
+  - AOT `Unhandled Exception: [行 2, 列 8] IndexError: list index out of range`
+- 顺带对齐的几处解释器/AOT 差异：
+  - 下标越界 / 缺 key 的解释器消息去掉「下标访问错误: 」前缀，与 AOT 文本一致；
+  - `AOT` 调用非可调用对象从「静默返回 none」改成 `TypeError: 对象不可调用`
+    （和解释器一致，也暴露了 `list.clear()` 这类方法在 AOT 里缺失的问题）；
+  - `list.clear()` 补进 AOT 运行时（`builtin_list_clear`）；
+  - AOT 的除零错误消息补上 `除零错误`（原来只有类型名）；
+  - `ecl.py run` 遇到运行时错误退出码改为 1（原来看起来「成功」）；
+  - `run` 命中缓存那条路径原来会 `traceback.print_exc()` 打印 Python 栈，已删。
+- 回归：`test_all.py` 的 `CRASH_CASES` 会跑两个必崩的小程序，断言 AOT 和解释器
+  的报错里都出现 `[行 2, 列 8]` / `[行 2, 列 11]`。
+- **debug / release（仅 AOT）**：`compile --release` 时编译器（`Compiler.release`）
+  的 `_emit_pos` 直接不发 `pos` 指令，于是既没有 `runtime_set_pos` 调用，
+  运行时 `cur_line` 一直是 0、`write_pos()` 什么都不打印：
+  - debug（默认）：`Unhandled Exception: [行 2, 列 8] IndexError: ...`
+  - release：`Unhandled Exception: IndexError: ...`
+  - `run`（解释执行）永远是 debug，`--release` 只挂在 `compile` 子命令上。
+  - `.eclc` header 的 flags 用 bit1 记 release，`is_valid` / `read_eclc` 都会校验，
+    同一个输出路径下 debug 与 release 缓存不会互相命中（会重编）。
+  - **runtime.c 也按模式分别编译**：release 时 clang-cl 多带 `/DECL_RELEASE`，
+    `runtime.c` 里 `cur_line` / `cur_col` / `write_pos()` 整块用
+    `#ifdef ECL_RELEASE` 排除（`runtime_set_pos` 保留成空函数，便于混链），
+    产物是独立的 `runtime.release.obj`（debug 用 `runtime.obj`），
+    两者按 mtime 各自增量重建；找不到 C 编译器时退回用另一份 .obj 并告警。
+  - 实测（test16）：debug exe 118784 B → release **115712 B**；
+    release exe 里连 "行" / "列" 这两个字的字面量都搜不到，
+    而 debug exe 里在（`write_pos` 的格式串）。`runtime.release.obj` 也比
+    `runtime.obj` 小约 1.1 KB。
 
 ### struct / dll_import
 
@@ -157,7 +229,7 @@ token 对比。
   AOT 的 `runtime_is_type` 与解释器的 `Interpreter.is_type` 对齐：内置类型按 Value
   标签判断，类和异常实例沿继承链（`is_class_a` / `EclClass.has_base_named`）判断。
   和 `except` 的区别是：`is Exception` **没有**「匹配一切」的免费通道。
-- 字符串热路径（`self-hosting/` 的移植把 ECL 自己当用户跑了一遍才发现）：
+- 字符串热路径（`self_hosting/` 的移植把 ECL 自己当用户跑了一遍才发现）：
   - `str_info()` 按指针缓存「字节数 / 码点数 / 是否 ASCII」，所以 `len(s)`、
     `s[i]` 都是 O(1)；纯 ASCII 时取单字符直接返回静态表里的 1 字节串（不分配）。
     没有这层缓存，AOT 里逐字符扫源码会退化成 O(n²)（`s[i]` 每次都从头按码点扫）。

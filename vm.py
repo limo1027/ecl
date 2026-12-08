@@ -95,6 +95,10 @@ class VM:
         self.temps = {}
         self.pc = 0
         self.current_exc = None
+        # 当前执行到的源码位置（('pos', line, col) 指令更新），
+        # 运行时错误没有位置时用它补上行列号。
+        self.cur_line = 0
+        self.cur_col = 0
         self.with_stack = []
         self.labels = {}
         for i, op in enumerate(code):
@@ -150,6 +154,8 @@ class VM:
             except ReturnSignal:
                 raise
             except EclException as e:
+                # 运行时错误补行列号（构造异常时可能还不知道位置）
+                e.set_position(self.cur_line, self.cur_col)
                 if self._unwind_with_for_exception(e):
                     continue
                 if not self.handle_exception(e):
@@ -253,6 +259,10 @@ class VM:
     def exec_op(self, op):
         kind = op[0]
         if kind in ('method_func', 'try', 'except', 'finally'):
+            return
+        if kind == 'pos':
+            # 运行时错误定位：记下当前语句/调用的行列号
+            _, self.cur_line, self.cur_col = op
             return
         if kind == 'func_int':
             self._register_int_func(op)
@@ -425,6 +435,14 @@ class VM:
             _, dest, args = op
             self.temps[dest] = self.interpreter._builtin_type(
                 self.temps[args[0]]) if args else "none"
+        elif kind == 'chr':
+            _, dest, args = op
+            self.temps[dest] = self.interpreter._builtin_chr(
+                self.temps[args[0]]) if args else ""
+        elif kind == 'ord':
+            _, dest, args = op
+            self.temps[dest] = self.interpreter._builtin_ord(
+                self.temps[args[0]]) if args else 0
         elif kind == 'range':
             _, dest, args = op
             vals = [self.temps[a] for a in args]
@@ -526,21 +544,20 @@ class VM:
             try:
                 self.temps[dest] = obj_val[idx_val]
             except (IndexError, KeyError) as e:
+                # 消息和 AOT 对齐（runtime_get_item 只写 "类型: 消息"）
+                self.interpreter.error(str(e), None, type(e).__name__)
+            except TypeError:
                 self.interpreter.error(
-                    f"下标访问错误: {e}", None, type(e).__name__)
-            except TypeError as e:
-                self.interpreter.error(
-                    f"对象不支持下标访问: {e}", None, 'TypeError')
+                    "对象不支持下标访问", None, 'TypeError')
         elif kind == 'set_item':
             _, obj, idx, src = op
             try:
                 self.temps[obj][self.temps[idx]] = self.temps[src]
             except (IndexError, KeyError) as e:
+                self.interpreter.error(str(e), None, type(e).__name__)
+            except TypeError:
                 self.interpreter.error(
-                    f"下标赋值错误: {e}", None, type(e).__name__)
-            except TypeError as e:
-                self.interpreter.error(
-                    f"对象不支持下标赋值: {e}", None, 'TypeError')
+                    "对象不支持下标赋值", None, 'TypeError')
         elif kind == 'get_attr':
             _, dest, obj, name = op
             self.temps[dest] = self.interpreter.get_attr(

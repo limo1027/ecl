@@ -10,7 +10,7 @@
 # 文件格式 (.eclc):
 #   magic:    b'ECLC'          (4)
 #   version:  uint32 LE        (IR_VERSION)
-#   flags:    uint32 LE        (bit0 = aot_mode)
+#   flags:    uint32 LE        (bit0 = aot_mode, bit1 = release)
 #   src_hash: 32 bytes         (源文件 SHA-256)
 #   ir_len:   uint64 LE
 #   exc_len:  uint64 LE
@@ -36,7 +36,9 @@ HEADER_SIZE = struct.calcsize(HEADER_FMT)
 # 放在 dl.py 里而不是 compiler.py，因为 dl.py 不依赖 compiler，
 # 避免循环 import；compiler.py 可以 `from dl import IR_VERSION`。
 # v4: 新增 ('exc_init', ...) 指令；默认参数值可以是 ('tmp', 临时变量)。
-IR_VERSION = 4
+# v5: 泛型函数在编译期特化成普通函数（f__int 之类），IR 里只有特化结果。
+# v6: 新增 ('pos', 行, 列) 指令（运行时错误定位）。
+IR_VERSION = 6
 
 # 文本格式里 NULL 的哨兵（None 用 'None'，NULL 用 '#NULL#'）
 NULL_SENTINEL = '#NULL#'
@@ -236,8 +238,8 @@ def _read_val(f):
 # 二进制 .eclc 读写
 # ============================================================
 
-def _write_eclc_to(f, ir, exc, aot_mode, src_hash):
-    flags = 1 if aot_mode else 0
+def _write_eclc_to(f, ir, exc, aot_mode, src_hash, release=False):
+    flags = (1 if aot_mode else 0) | (2 if release else 0)
     f.write(struct.pack(HEADER_FMT, MAGIC, IR_VERSION, flags,
                         src_hash, len(ir), len(exc)))
     for op in ir:
@@ -246,15 +248,16 @@ def _write_eclc_to(f, ir, exc, aot_mode, src_hash):
         _write_val(f, entry)
 
 
-def save_eclc(path, ir, exc, aot_mode, src_hash):
+def save_eclc(path, ir, exc, aot_mode, src_hash, release=False):
     """把 IR + exception_table 写成 .eclc 二进制文件。
 
     src_hash: 32 字节 bytes（源文件 SHA-256）
+    release:  AOT release 构建（不带 pos 指令），写进 flags bit1 以便区分缓存
     """
     if not isinstance(src_hash, (bytes, bytearray)) or len(src_hash) != 32:
         raise ValueError("src_hash 必须是 32 字节 bytes")
     with open(path, 'wb') as f:
-        _write_eclc_to(f, ir, exc, aot_mode, bytes(src_hash))
+        _write_eclc_to(f, ir, exc, aot_mode, bytes(src_hash), release)
 
 
 def _read_eclc_header(f):
@@ -269,11 +272,11 @@ def _read_eclc_header(f):
     return ver, flags, src_hash, ir_len, exc_len
 
 
-def read_eclc(path, expected_aot_mode=None):
+def read_eclc(path, expected_aot_mode=None, expected_release=None):
     """读 .eclc，返回 (ir, exc, aot_mode, src_hash)。
 
-    expected_aot_mode 非 None 时校验模式匹配；不匹配抛 EclcFormatError。
-    版本不匹配也抛 EclcFormatError（调用方捕获后回退重编）。
+    expected_aot_mode / expected_release 非 None 时校验匹配；
+    不匹配抛 EclcFormatError。版本不匹配也抛 EclcFormatError（调用方回退重编）。
     """
     with open(path, 'rb') as f:
         ver, flags, src_hash, ir_len, exc_len = _read_eclc_header(f)
@@ -283,10 +286,15 @@ def read_eclc(path, expected_aot_mode=None):
                 f"缓存版本 {ver} 不匹配当前 IR_VERSION {IR_VERSION}")
 
         aot_mode = bool(flags & 1)
+        release = bool(flags & 2)
         if expected_aot_mode is not None and aot_mode != expected_aot_mode:
             raise EclcFormatError(
                 f"缓存模式不匹配: 文件里 aot_mode={aot_mode}，"
                 f"期望 {expected_aot_mode}")
+        if expected_release is not None and release != expected_release:
+            raise EclcFormatError(
+                f"缓存构建模式不匹配: 文件里 release={release}，"
+                f"期望 {expected_release}")
 
         ir = []
         for _ in range(ir_len):
@@ -312,8 +320,8 @@ def read_eclc(path, expected_aot_mode=None):
     return ir, exc, aot_mode, src_hash
 
 
-def is_valid(path, src_bytes, aot_mode):
-    """缓存是否有效：magic / 版本 / src_hash / aot_mode 四项全匹配。
+def is_valid(path, src_bytes, aot_mode, release=False):
+    """缓存是否有效：magic / 版本 / src_hash / aot_mode / release 全匹配。
 
     读失败（文件不存在、损坏）一律返回 False，不抛异常。
     """
@@ -326,6 +334,8 @@ def is_valid(path, src_bytes, aot_mode):
     if ver != IR_VERSION:
         return False
     if bool(flags & 1) != aot_mode:
+        return False
+    if bool(flags & 2) != bool(release):
         return False
     if hashlib.sha256(src_bytes).digest() != src_hash:
         return False

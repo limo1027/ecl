@@ -26,6 +26,8 @@ class Parser:
         self.pos = 0
         self.n = len(tokens)
         self._prev_line = 0
+        # 泛型模板：name -> FuncDefStmt（不进 Program.body，见 Program）
+        self.generic_templates = {}
 
     # ---------- 基础工具 ----------
 
@@ -97,11 +99,19 @@ class Parser:
             if self.pos == before:
                 self.error("无法继续解析", self.current())
             if stmt is not None:
-                stmts.append(stmt)
+                if isinstance(stmt, FuncDefStmt) and stmt.is_generic:
+                    # 泛型模板单独存放：普通函数列表里看不到它，
+                    # 编译期按实参类型特化成 f__int 之类的普通函数。
+                    if stmt.name in self.generic_templates:
+                        self.error(
+                            f"泛型模板 '{stmt.name}' 重复声明", stmt)
+                    self.generic_templates[stmt.name] = stmt
+                else:
+                    stmts.append(stmt)
             # 跳过语句后的分号（一个或多个）
             while self.match('SYMBOL', ';'):
                 self.advance()
-        return Program(stmts)
+        return Program(stmts, self.generic_templates)
 
     # ---------- 语句 ----------
 
@@ -506,6 +516,7 @@ class Parser:
     def parse_function(self):
         start = self.current()
         self.expect('KEYWORD', 'def')
+        type_param, type_whitelist = self._parse_type_param_prefix()
         name = self.expect('IDENTIFIER')
         self.expect('SYMBOL', '(')
 
@@ -618,9 +629,46 @@ class Parser:
             is_single_line=False,
             return_type=return_type,
             varargs_index=varargs_index,
+            type_param=type_param,
+            type_whitelist=type_whitelist,
             line=start.line,
             col=start.col,
         )
+
+    def _parse_type_param_prefix(self):
+        """解析泛型前缀 `T[int, float]`，没有则返回 (None, [])。
+
+        语法：def T[int, float] f(T a, T b) -> T:
+          T           占位符名字（普通标识符）
+          [int, float] 白名单：T 允许特化成哪些具体类型
+        """
+        first = self.current()
+        if not (first and first.type == 'IDENTIFIER'):
+            return None, []
+        bracket = self.peek()
+        if not (bracket and bracket.type == 'SYMBOL' and bracket.value == '['):
+            return None, []
+        self.advance()          # 占位符名字
+        self.advance()          # '['
+        whitelist = []
+        while not self.match('SYMBOL', ']'):
+            tok = self.current()
+            if not self._is_type_token(tok):
+                self.error("泛型白名单里需要类型名（如 int / float / 类名）", tok)
+            if tok.value in ('any', 'unknown', 'none', 'null'):
+                self.error(f"泛型白名单不能使用 '{tok.value}'（必须是具体类型）",
+                           tok)
+            if tok.value in whitelist:
+                self.error(f"泛型白名单里 '{tok.value}' 重复", tok)
+            whitelist.append(self.advance().value)
+            if self.match('SYMBOL', ','):
+                self.advance()
+            elif not self.match('SYMBOL', ']'):
+                self.error("期望 ',' 或 ']'", self.current())
+        self.advance()          # ']'
+        if not whitelist:
+            self.error("泛型白名单不能为空", first)
+        return first.value, whitelist
 
     def parse_struct(self):
         start = self.current()

@@ -322,7 +322,6 @@ struct POINT:
     i32 x
     i32 y
 end
-
 pt <- POINT()
 pt.x <- 10
 pt.y <- 20

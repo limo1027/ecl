@@ -6,18 +6,6 @@
 ║                                            ║
 ╚════════════════════════════════════════════╝
 
-* 变更记录
-  - 2026-11-17: 新增 @@ 外部语言执行语法；
-                明确 import 扁平命名约定（模块名_成员名，无点号）。
-  - 2026-11-26: @@ 新增 __asm__ 编译期内联路由（AOT）；
-                __exec__ 契约改为返回 none（代码直接执行，副作用为输出）。
-  - 2026-11-26: 明确下标访问语义：越界抛 IndexError、缺 key 抛 KeyError、
-                不可下标抛 TypeError（解释器与 AOT 一致）。
-  - 2026-11-27: 默认参数支持任意表达式（定义处求值一次）；
-                新增大写 None 作为 none 的别名。
-  - 2026-11-28: 支持自定义异常类（class X(Exception) 可 raise，
-                except 按类名/ECL 基类链/内建异常基类名匹配）。
-
 ================================================================
 一、 变量定义
 ================================================================
@@ -26,7 +14,8 @@
 - int x <- double b <- 9 (链式声明, 自动类型转换)
 - a <-> b                (交换变量 a 和 b)
 - define any x           (仅声明，赋值为 null)
-- ref a <- b             (引用传递, 底层共享内存)
+- ref a <- b             (已废弃: ECL 0.1.0 新内存模型起，静态检查报错
+                          「ref 已废弃」；请直接用 a <- b 做值赋值)
 - const MAX <- 999       (常量声明, 修改会抛出 ConstChangingError)
 
 ================================================================
@@ -35,21 +24,26 @@
 * 标量型
   - int:     整数 (任意精度)
   - i64:     64位整数 (固定宽度, 溢出回绕)
-  - i32:     32位整数 (Win32 结构体用)
+  - i32:     32位整数 (Win32 结构体用, 固定 32 位, 溢出回绕)
   - float:   64位双精度浮点数 (默认)
   - double:  128位高精度浮点数
   - bool:    True/False (或 true/false)
 
 * 复合型
-  - list:    动态数组, 支持 list[int] 或 list[5] int 固定长度
+  - list:    动态数组, 支持 list[int] 或 list[N] int 固定长度
+             · list[int]     只声明元素类型
+             · list[N] int   固定长度 N（长度在前、类型在后）
+             · 注意: list[int][N] 这种"类型在前、长度在后"的写法不存在
+             · 固定长度 list 初始化时元素数量必须等于 N，
+               否则运行时 ValueError: 固定长度 list 需要 N 个元素，得到 M 个
   - dict:    有序哈希字典
   - tuple:   不可变序列
   - code:    代码字符串, 可以用 run() 运行；
              也可作为 @@X(code) 的输入，交给外部语言解析器
-  - struct:  结构体 (仅 dll_import 签名使用)
+  - struct:  结构体 (声明内存布局；可作为普通变量类型，也用于 dll_import 签名)
 
 * 下标访问 (list / dict / tuple / str 一致)
-  - list[i] / tuple[i] / str[i] / buffer[i] 越界 → IndexError
+  - list[i] / tuple[i] / str[i] 越界 → IndexError
   - dict[k] 缺 key → KeyError（消息里带那个 key）
   - 对不可下标的对象取下标 / 下标赋值 → TypeError
   - 下标可以是 int / i64 / i32 / bool；负下标从末尾数
@@ -71,6 +65,7 @@
 * 精度说明
   - float:  64 位双精度 (IEEE 754 binary64)
   - double: 128 位高精度 (IEEE 754 binary128)
+  - int 是任意精度，没有固定字节大小；i64/i32 是定长，溢出回绕
 
 ================================================================
 三、 字面量
@@ -101,6 +96,79 @@ c.run()             # 运行代码块
 l <- [1, 2, 3]
 d <- {"a": 1, "b": 2}
 t <- (1, 2, 3)
+
+# 固定长度 list（元素数量必须等于 N）
+fl <- [1, 2, 3, 4, 5]   # 对应 list[5] int，少/多一个都抛 ValueError
+
+* 整数
+  - 十进制:     42 / 0 / 007
+  - 二进制:     0b1010（前缀 0b/0B，合法位 0/1）
+  - 八进制:     0o755（前缀 0o/0O，合法位 0-7）
+  - 十六进制:   0xFF（前缀 0x/0X，合法位 0-9a-fA-F）
+  - 下划线分隔: 1_000_000 / 0xFF_FF（任意位置可插 _，解析时去掉）
+  - 进制前缀大小写不敏感: 0B / 0O / 0X 均可。
+  - 前导零十进制: 007 == 7，但会在 stderr 输出警告:
+      WARN: [行 1, 列 7] 07 以 0 开头，将按十进制解析。八进制请写 0o7
+    · 警告不阻断执行，值仍按十进制解析。
+    · 只对「前导零 + 纯数字」警告；0 / 0.7 / 0e10 / 0xFF 不警告。
+    · 八进制只认 0o/0O 前缀，010 == 10（不是 8）。
+    · 警告走 stderr，不影响 stdout 输出比对。
+
+* 浮点数
+  - float (64 位):   3.14159 / 1.5e10 / 1.5e-3
+  - double (128 位): 3.14159d / 3.14159D（后缀 d/D 大小写不敏感）
+  - 科学计数法:      1.5e10 / 1.5e-3 / 1e10（e/E 均可，指数可带 +/-）
+  - 下划线分隔:      1_000.5 == 1000.5
+  - 0.0 == 0，-0.0 == 0.0。
+  - float 与 double 跨精度 == 按值比较: 1.5d == 1.5。
+
+* 字符串
+  - 双引号字符串: "abc" / ""（单引号不是字符串字面量）
+  - 转义: \n \t \r \\ \" \' \0
+  - 三引号字符串: """..."""（可跨行，首尾各去掉一个换行）
+  - 宽字符串: w"..."（不支持插值）
+  - 插值:
+    · $name   变量插值（name 为标识符）
+    · ${expr} 表达式插值（expr 可为算术/变量/函数调用/下标/字符串字面量等）
+    · $$      转义，输出字面 $
+    · 插值表达式可嵌套任意表达式: "a=${arr[0]}" / "s=${"abc"}"
+  - 插值字符串含表达式时，token 类型为 INTERP_STRING；
+    纯字符串 token 类型为 STRING。
+
+* 代码对象
+  - 反引号 `...` 定义代码块，type(c) == "code"。
+  - c.run() 运行代码块。
+
+* list / dict / tuple
+  - 空容器: [] / {} / ()
+  - 嵌套: [1, [2, 3]] / {"a": {"b": 1}}
+  - 单元素 tuple: (1,)（逗号必需，否则 (1) 是括号表达式）
+  - 尾逗号: [1, 2,] / {"a": 1,} / (1, 2,)
+  - 解包字面量:
+    · list 展开: [0, *[1, 2]] == [0, 1, 2]
+    · tuple 展开: (0, *(1, 2)) == (0, 1, 2)
+    · dict 展开:  {**{"a": 1}, "b": 2}，后者覆盖前者同名键
+
+* 固定长度 list
+  - 声明形式: list[N] int（长度在前、类型在后）。
+  - 初始化元素数量必须等于 N，否则运行时:
+      ValueError: 固定长度 list 需要 N 个元素，得到 M 个
+  - list[int][N] 这种「类型在前、长度在后」的写法不存在。
+
+* bool
+  - 字面量 True/true、False/false 均可（大小写不敏感）。
+  - print/str 输出统一为 True/False（首字母大写）。
+  - true == 1 / false == 0（bool 按 1/0 参与比较）。
+
+* none / null / None
+  - None 是 none 的别名（大写形式），None == none 为 true。
+  - None 不是 null 的别名: None == null 为 false。
+  - none 的 type 为 "none"；null 的 type 为 "null"。
+
+* 字面量归一化
+  - 进制写法不同、值相同: 0x10 == 0b10000 == 0o20 == 16。
+  - bool 大小写不同、值相同: true == True。
+  - none/None 写法不同、值相同: none == None。
 
 ================================================================
 四、 控制流
@@ -160,6 +228,7 @@ end
     none / null / any / unknown / struct 名 / 自定义类名 /
     内建异常名 (Exception、ValueError 等)。
 - 类匹配沿继承链：子类实例 is 基类 为真；兄弟类/无关类为假。
+- struct 实例按类型名匹配：pt is POINT 为真，pt is PAIR 为假。
 - 异常实例同样按类链判断:
     raise MyErr("x") 之后，e is MyErr / e is Exception 都为真。
 - 和 except 的关键区别: `is Exception` 没有「匹配一切」的免费通道，
@@ -236,6 +305,7 @@ print(max2(2.5, 1.5))    # 自动特化成 max2__float
             T tmp <- a + b
             return tmp + c
         end
+  - 函数体里可以写 `x is T`，特化时替换成具体类型（如 kind(1) 走 is int 分支）。
 
 * 特化规则
   - 调用时按实参类型决定 T，生成 f__int / f__float 这样的**普通函数**，
@@ -244,8 +314,11 @@ print(max2(2.5, 1.5))    # 自动特化成 max2__float
   - 同一个 T 的所有实参必须是同一种具体类型（int + float 除外）：
     max2(1, "a") 是编译错误。
   - T 不能是 any / unknown：类型推不出来时编译器直接报错，不做隐式转换。
+    负例: 传 any 实参 → 「泛型函数 'max2' 不接受 any 类型，请使用具体的类型」
   - 实参类型必须可推断（字面量、带类型的变量、已知返回值的调用、类构造等）；
     推不出来时请先赋给带类型的变量。
+  - 实参类型不在白名单 → 编译错误:
+    「泛型函数 'max2' 不支持类型 'str'（T 允许: int, float）」
 
 * 限制
   - 泛型函数只能在顶层定义，不能写在类里/函数里。
@@ -257,7 +330,7 @@ print(max2(2.5, 1.5))    # 自动特化成 max2__float
 * 编译器/缓存
   - 特化发生在编译期（.eclc 里只有 f__int / f__float，没有模板），
     解释执行和 AOT 走同一份特化结果；AOT 下就是普通裸函数，零装箱。
-  - AOT 与解释器的结果逐字节一致（见 test16，负例 test17/test18）。
+  - AOT 与解释器的结果逐字节一致。
 
 ================================================================
 六、 面向对象 (类)
@@ -373,6 +446,12 @@ end
   - 自定义异常对象 str() 走类的 __str__（没定义则输出 <类名 object>）。
   - 方法里可以写 `Exception.__init__(msg)`（等价 Python 的 super().__init__(msg)）：
     它把文本记在实例上，类没定义 __str__ 时 str(实例) 就用这段文本。
+
+* 下标越界/缺 key/不可下标（解释器与 AOT 一致）
+  - list/tuple/str 越界 → IndexError
+  - list 赋值越界     → IndexError
+  - dict 缺 key       → KeyError（消息带 key）
+  - 对不可下标对象取下标 / 下标赋值 → TypeError
 
 ================================================================
 九、 导入模块 (Import)
@@ -674,6 +753,11 @@ end
   dict.values() -> list
   dict.has(any key) -> bool
   slice(list, int start, int end) -> list
+  sizeof(struct名) -> int     仅对 struct 有定义：返回布局大小（字节，含对齐），
+                              如 sizeof(POINT) == 8。
+                              ⚠ 不要用于 struct 以外的类型：str/list/dict 会
+                              返回"长度"而非字节数（量纲不同），int/i64/i32 等
+                              标量会抛 TypeError: xxx 没有大小。请勿在 struct 外使用。
 
 4. 数学
   abs(int/float/double) -> 同类型
@@ -735,13 +819,29 @@ end
   - struct 是值类型，字段按声明顺序布局，对齐规则同 C。
   - 字段类型: bool / i32 / i64 / int / float / double / str / cstr / ptr / 嵌套 struct。
   - 在 ECL 里用 dict 表示: {"x": 0, "y": 0}。
-  - struct 只在 dll_import 的函数签名里使用，不能作为普通变量类型。
+  - struct 实例可作为普通变量类型使用，也可作为 dll_import 的函数签名类型。
+
+* 构造与字段访问
+  - 构造: pt <- POINT()        （生成对应布局的实例）
+  - 读字段: pt.x
+  - 写字段: pt.x <- 10
+  - 类型判断: pt is POINT 为真；pt is not PAIR / pt is not int 为真。
+  - struct 名可以进入泛型白名单: def T[IV, int] value_of(T x)。
+
+* sizeof
+  - sizeof(POINT) 返回 struct 布局的字节大小（含对齐），如 sizeof(POINT) == 8。
+  - sizeof 只对 struct 保证语义；对 str/list/dict 返回的是"长度"（量纲不同），
+    对 int/float/i64/i32 等标量抛 TypeError: xxx 没有大小。请勿在 struct 外使用。
 
 * 布局
   - bool / i32 → 4 字节
   - i64 / int / str / cstr / ptr / double → 8 字节
   - float → 4 字节
   - 嵌套 struct 按内层大小对齐
+
+* 约束
+  - struct 不参与 --target dll 导出（导出函数只接受 C ABI 标量类型）。
+  - struct 实例在 ECL 里以 dict 形式承载，但 sizeof / is 按类型名语义处理。
 
 ================================================================
 十七、 dll_import (动态链接库)
@@ -805,7 +905,7 @@ python main.py compile test.ecl --target dll    # 生成 .dll
   - 只导出 public def 的顶层函数。
   - 导出函数的参数/返回值必须是 C ABI 类型：
     int / i64 / i32 / float / double / bool / str / cstr / ptr / none。
-  - list / dict / tuple / class 不能作为导出函数的参数/返回值。
+  - list / dict / tuple / class / struct 不能作为导出函数的参数/返回值。
   - 类方法不导出（没有 C ABI 的 self）。
   - str 导出为 wchar_t*，由 ECL 分配、宿主释放。
   - 异常在 C ABI 边界上 abort + 打印，不跨边界传播。
@@ -860,13 +960,14 @@ python main.py compile test.ecl --target dll    # 生成 .dll
    - break / continue 只能在循环体内（match 内的 break 除外，见第十一节）。
    - goto / label 不能跨函数。
    - public / private 仅在 class 内或 DLL 导出时有效。
-   - ref 只能绑定变量，不能绑定 const 或字面量。
+   - ref 已废弃（ECL 0.1.0 新内存模型）；请直接用 a <- b 做值赋值。
    - using 不能跨函数，块结束失效。
 7. self 是隐式的:
    - 方法定义里不写 self，self 不占参数位置。
    - 方法体里直接使用 self，指向当前实例。
    - 方法调用 obj.method() 不传 self。
-8. struct / dll_import 只用于和原生 DLL 交互，不影响纯 ECL 代码。
+8. struct / dll_import 只用于和原生 DLL 交互，不影响纯 ECL 代码；
+   struct 实例本身也可以作为普通变量使用（见第十六章）。
 9. i32 只用于 struct 字段和 dll_import 签名，普通变量用 int / i64。
 10. cstr / ptr 只用于 dll_import 签名，普通 ECL 代码用 str / int。
 11. dll_import 声明的函数名和 ECL 函数名冲突时，检查器报错。
@@ -908,3 +1009,9 @@ python main.py compile test.ecl --target dll    # 生成 .dll
       .eclc 缓存会把 release 记进 header flags（bit1），debug/release
       缓存不会互相混用。
     - 退出码：解释器 run 遇到运行时错误退出码为 1，和 AOT 程序崩溃一致。
+
+16. 固定长度 list 初始化数量校验:
+    - list[N] int 声明固定长度 N，初始化时元素数量必须等于 N。
+    - 数量不符 → 运行时 ValueError:
+        固定长度 list 需要 N 个元素，得到 M 个
+    - list[int][N] 这种「类型在前、长度在后」的写法不存在。

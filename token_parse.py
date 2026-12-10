@@ -1,5 +1,5 @@
 from decimal import Decimal, InvalidOperation
-
+import sys
 from class_and_vars import KEYWORDS, OPERATORS
 from errors import LexerError
 
@@ -214,6 +214,11 @@ def split_token(code):
             elif is_float:
                 return ('FLOAT', float(raw), start_line, start_col)
             else:
+                stripped = raw.lstrip('0')
+                if (raw.startswith("0") and len(raw) > 1
+                        and stripped != "" and raw[1].isdigit()):
+                    print(f"WARN: [行 {start_line}, 列 {start_col}] {raw} 以 0 开头，"
+                          f"将按十进制解析。八进制请写 0o{stripped}", file=sys.stderr)
                 return ('INT', int(raw), start_line, start_col)
         except (ValueError, InvalidOperation):
             raise LexerError(f"无效数字: {raw}", start_line, start_col)
@@ -274,12 +279,16 @@ def split_token(code):
         # 三引号字符串 """..."""
         if ch == '"' and code[i:i + 3] == '"""':
             sl, sc = line, col
-            advance(); advance(); advance()
+            advance()
+            advance()
+            advance()
             buf = []
             closed = False
             while i < n:
                 if code[i:i + 3] == '"""':
-                    advance(); advance(); advance()
+                    advance()
+                    advance()
+                    advance()
                     closed = True
                     break
                 if current() == '\n':

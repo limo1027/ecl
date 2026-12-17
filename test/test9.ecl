@@ -33,8 +33,8 @@ check("slice(str) 按码点且返回 str",
 
 # chr / ord：码点 <-> UTF-8 字符串（bf_runner 用来自带输出字符）
 check("chr/ord 基本", chr(65) == "A" and ord("A") == 65)
-check("chr/ord 多字节 UTF-8", chr(0x4E2D) == "中" and ord("中") == 0x4E2D)
+check("chr/ord 多字节 UTF-8", chr(0\x4E2D) == "中" and ord("中") == 0\x4E2D)
 check("chr/ord 往返（含 4 字节）",
-      ord(chr(0x1F600)) == 0x1F600 and len(chr(0x1F600)) == 1)
+      ord(chr(0\x1F600)) == 0\x1F600 and len(chr(0\x1F600)) == 1)
 
 finish()

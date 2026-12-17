@@ -9,7 +9,7 @@
 
 from decimal import Decimal
 import pathlib
-
+import os
 from class_and_vars import (
     # 程序结构
     CompoundStmt, FuncDefStmt, ClassDefStmt, StructDefStmt,
@@ -275,8 +275,8 @@ class Checker:
 
     def _register_import(self, stmt):
         """把模块里的函数签名 / 类名注册进当前检查器。"""
-        search_paths = [pathlib.Path('.'),
-                        pathlib.Path('lib')]
+        search_paths = [pathlib.Path(os.path.dirname(__file__)), pathlib.Path(
+            os.path.dirname(__file__) + "/lib"),]
         if self.source_path:
             search_paths.append(pathlib.Path(self.source_path))
         module_path = None

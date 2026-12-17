@@ -23,6 +23,7 @@ from decimal import Decimal
 from ast_parse import Parser
 from token_parse import split_token
 from errors import ParseError, LexerError
+import os
 
 
 class CompileError(Exception):
@@ -273,8 +274,8 @@ class Compiler:
         def load_module_ast(module_name):
             """加载模块 AST，每次调用都重新读取和解析文件"""
             # 搜索模块文件
-            search_paths = [pathlib.Path("."), pathlib.Path(
-                "lib"),]
+            search_paths = [pathlib.Path(os.path.dirname(__file__)), pathlib.Path(
+                os.path.dirname(__file__) + "/lib"),]
             if dir_name:
                 search_paths.append(pathlib.Path(dir_name))
             module_path = None
@@ -862,6 +863,7 @@ class Compiler:
             fname, templ, concrete, expr)
         # 实参按特化后的参数类型做一次转换（T 已经变成具体类型）：
         # max2(4, 2.5) 特化成 max2__float，4 要先转成 float。
+
         def spec_param_type(i):
             if i >= len(params):
                 return None

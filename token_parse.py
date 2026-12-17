@@ -169,20 +169,38 @@ def split_token(code):
         is_double = False
         exp_done = False
 
-        if current() == '0' and peek() in ('b', 'B', 'o', 'O', 'x', 'X'):
-            base_ch = peek().lower()
-            advance()
-            advance()
-            valid = {'b': '01_', 'o': '01234567_',
-                     'x': '0123456789abcdefABCDEF_'}[base_ch]
-            while i < n and current() in valid:
-                advance()
-            raw = code[start_i:i].replace('_', '')
-            base = {'b': 2, 'o': 8, 'x': 16}[base_ch]
-            try:
-                return ('INT', int(raw[2:], base), start_line, start_col)
-            except ValueError:
-                raise LexerError(f"无效数字: {raw}", start_line, start_col)
+        # 前缀标记: 0\x / 0\b / 0\o
+        if current() == '0' and peek() == '\\':
+            marker = peek(2)
+            if marker in ('x', 'X', 'b', 'B', 'o', 'O'):
+                base_ch = marker.lower()
+                advance()   # 跳过 '0'
+                advance()   # 跳过 '\'
+                advance()   # 跳过 x/b/o
+                valid = {'b': '01_', 'o': '01234567_',
+                         'x': '0123456789abcdefABCDEF_'}[base_ch]
+                digit_start = i
+                while i < n and current() in valid:
+                    advance()
+                if i == digit_start:
+                    raise LexerError(f"0\\{marker} 后缺少数字",
+                                     start_line, start_col)
+                raw = code[digit_start:i].replace('_', '')
+                base = {'b': 2, 'o': 8, 'x': 16}[base_ch]
+                try:
+                    return ('INT', int(raw, base), start_line, start_col)
+                except ValueError:
+                    raise LexerError(f"无效数字: 0\\{marker}{raw}",
+                                     start_line, start_col)
+            else:
+                raise LexerError(f"未知数字标记: \\{marker}",
+                                 start_line, start_col)
+
+        # 旧写法 0xFF / 0b101 / 0o111 废弃
+        if current() == '0' and peek() in ('x', 'X', 'b', 'B', 'o', 'O'):
+            raise LexerError(
+                f"旧进制写法 '0{peek()}' 已废弃，请用 0\\{peek().lower()}...",
+                start_line, start_col)
 
         while i < n:
             ch = current()
@@ -191,34 +209,42 @@ def split_token(code):
             elif ch == '.' and not is_float and peek().isdigit():
                 is_float = True
                 advance()
-            elif ch in 'eE' and not exp_done:
-                # 指数部分（1e10 / 1.5e-3 / 1.5e10d）
+            # 科学计数法: \e
+            elif ch == '\\' and peek() in ('e', 'E') and not exp_done:
                 is_float = True
                 exp_done = True
-                advance()
+                advance()   # 跳过 '\'
+                advance()   # 跳过 'e'
                 if current() in '+-':
                     advance()
-            elif ch in 'dD' and not is_double:
+                if not current().isdigit():
+                    raise LexerError("科学计数法 \\e 后缺少指数",
+                                     start_line, start_col)
+            # double 精度: \d
+            elif ch == '\\' and peek() in ('d', 'D') and not is_double:
                 is_double = True
-                advance()
+                advance()   # 跳过 '\'
+                advance()   # 跳过 'd'
                 break
             else:
                 break
 
         raw = code[start_i:i].replace('_', '')
+
         try:
             if is_double:
-                # double 是 128 位高精度浮点（binary128，34 位十进制精度）
-                text = raw.rstrip('dD')
+                text = raw.rstrip('\\dD')
                 return ('DOUBLE', Decimal(text), start_line, start_col)
             elif is_float:
-                return ('FLOAT', float(raw), start_line, start_col)
+                text = raw.replace('\\e', 'e').replace('\\E', 'E')
+                return ('FLOAT', float(text), start_line, start_col)
             else:
                 stripped = raw.lstrip('0')
                 if (raw.startswith("0") and len(raw) > 1
                         and stripped != "" and raw[1].isdigit()):
                     print(f"WARN: [行 {start_line}, 列 {start_col}] {raw} 以 0 开头，"
-                          f"将按十进制解析。八进制请写 0o{stripped}", file=sys.stderr)
+                          f"将按十进制解析。八进制请写 0\\o{stripped}",
+                          file=sys.stderr)
                 return ('INT', int(raw), start_line, start_col)
         except (ValueError, InvalidOperation):
             raise LexerError(f"无效数字: {raw}", start_line, start_col)
@@ -318,6 +344,11 @@ def split_token(code):
         if ch.isdigit() or (ch == '.' and peek().isdigit()):
             typ, value, sl, sc = read_number()
             tokens.append(Token(typ, value, sl, sc))
+
+            # 隐式乘法: 数字字面量后紧跟标识符（且不是 \ 标记）
+            # 2x -> 2 * x；2e10 -> 2 * e10；2x2 -> 2 * x2
+            if i < n and (current().isalpha() or current() == '_'):
+                tokens.append(Token('SYMBOL', '*', line, col))
             continue
 
         # 宽字符串 w"..."

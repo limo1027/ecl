@@ -19,9 +19,9 @@ check("not", not b == False)
 check("and", True and b == True)
 check("or", False or b == True)
 int a <- 7
-double d <- 2.5d
+double d <- 2.5\d
 check("类型注解 int", a == 7)
-check("double 字面量", d == 2.5d)
+check("double 字面量", d == 2.5\d)
 
 # 常量
 const PI <- 3.14159

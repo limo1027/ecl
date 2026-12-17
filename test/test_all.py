@@ -134,7 +134,6 @@ def check_release_mode(python, failures):
         print("[PASS] release 构建正常程序输出与 debug 一致")
 
 
-
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     python = sys.executable
@@ -155,7 +154,6 @@ def main():
         r = subprocess.run(
             [python, ECL, "compile", src, "--remove-output", "--output", exe],
             capture_output=True, text=True, cwd=HERE)
-
         want_fail = EXPECT_COMPILE_FAIL.get(i)
         if want_fail is not None:
             out = (r.stdout or "") + (r.stderr or "")

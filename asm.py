@@ -332,7 +332,7 @@ class AsmGenerator:
         'free', 'write', 'eprint', 'input', 'i64', 'double', 'bi', 'code',
         'list', 'tuple', 'dict', 'slice', 'abs', 'max', 'min', 'sum', 'pow',
         'sqrt', 'floor', 'ceil', 'round', 'random', 'clone', 'id', 'hash',
-        'exit', 'new_buffer', 'sizeof', 'global', 'last', 'self',
+        'exit', 'new_buffer', 'sizeof', 'str_from_ptr', 'global', 'last', 'self',
         'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
         'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
         'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',

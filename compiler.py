@@ -62,7 +62,7 @@ class Compiler:
         'list', 'tuple', 'dict', 'slice',
         'abs', 'max', 'min', 'sum', 'pow', 'sqrt', 'floor', 'ceil',
         'round', 'random', 'clone', 'id', 'hash', 'exit',
-        'new_buffer', 'sizeof',
+        'new_buffer', 'sizeof', 'str_from_ptr',
     }
 
     BUILTIN_RET_TYPES = {
@@ -75,7 +75,7 @@ class Compiler:
         'sqrt': None, 'floor': 'int', 'ceil': 'int', 'round': None,
         'random': None, 'clone': None, 'id': 'int', 'hash': 'int',
         'exit': 'none', 'code': 'code',
-        'new_buffer': 'buffer', 'sizeof': 'int',
+        'new_buffer': 'buffer', 'sizeof': 'int', 'str_from_ptr': 'str',
         'chr': 'str', 'ord': 'int',
     }
 

@@ -125,6 +125,7 @@ BUILTIN_FUNCS = {
     "exit":  "exit(int code = 0) -> never 退出程序",
     "new_buffer": "new_buffer(int n) -> buffer 新建 n 字节缓冲区",
     "sizeof": "sizeof(any) -> int 缓冲区/结构体的字节大小",
+    "str_from_ptr": "str_from_ptr(int addr, int len = -1) -> str 从裸地址按 UTF-8 读字节构造 str",
     "Exception": "Exception(str msg = \"\") 基础异常",
     "ValueError": "值错误异常",
     "TypeError": "类型错误异常",

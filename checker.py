@@ -42,7 +42,7 @@ BUILTIN_NAMES = {
     'len', 'range', 'list', 'tuple', 'dict', 'slice',
     'abs', 'max', 'min', 'sum', 'pow', 'sqrt', 'floor', 'ceil', 'round',
     'random', 'free', 'clone', 'id', 'hash', 'exit', 'chr', 'ord',
-    'new_buffer', 'sizeof',
+    'new_buffer', 'sizeof', 'str_from_ptr',
     'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
     'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
     'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',
@@ -1376,6 +1376,10 @@ class Checker:
             if fname == 'new_buffer' and len(expr.args) != 1:
                 raise CheckError(
                     "new_buffer(size) 需要 1 个参数",
+                    line=expr.line, col=expr.col)
+            if fname == 'str_from_ptr' and len(expr.args) not in (1, 2):
+                raise CheckError(
+                    "str_from_ptr(ptr, len = -1) 需要 1 或 2 个参数",
                     line=expr.line, col=expr.col)
             if fname == 'sizeof' and len(expr.args) != 1:
                 raise CheckError(

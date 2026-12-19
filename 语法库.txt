@@ -829,6 +829,11 @@ end
 
 6. 内存与资源
   new_buffer(int n) -> buffer 新建 n 字节缓冲区
+  &expr -> int                取地址：支持 buffer / struct / str
+                              （str 得到 UTF-8 字节首地址，NUL 结尾）
+  str_from_ptr(int addr, int len = -1) -> str
+                              从裸地址按 UTF-8 读字节构造 str；
+                              len < 0（省略）读到 NUL，len >= 0 读恰好 len 字节
   free(any) -> null           释放，值置 null
   clone(any) -> any           深拷贝 (可选)
 

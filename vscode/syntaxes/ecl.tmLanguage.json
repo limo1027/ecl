@@ -106,7 +106,7 @@
         },
         "builtin-funcs": {
             "name": "support.function.builtin.ecl",
-            "match": "\\b(print|write|input|eprint|bi|type|code|len|range|slice|abs|max|min|sum|pow|sqrt|floor|ceil|round|random|free|clone|id|hash|exit|new_buffer|sizeof|Exception|ValueError|TypeError|IndexError|KeyError|ZeroDivisionError|RuntimeError|NameError|AttributeError|ConstChangingError|SyntaxError|DllNotFoundError|OSError|StopIteration)\\b"
+            "match": "\\b(print|write|input|eprint|bi|type|code|len|range|slice|abs|max|min|sum|pow|sqrt|floor|ceil|round|random|free|clone|id|hash|exit|new_buffer|sizeof|str_from_ptr|Exception|ValueError|TypeError|IndexError|KeyError|ZeroDivisionError|RuntimeError|NameError|AttributeError|ConstChangingError|SyntaxError|DllNotFoundError|OSError|StopIteration)\\b"
         },
         "numbers": {
             "patterns": [

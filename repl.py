@@ -30,7 +30,7 @@ BUILTIN_NAMES = [
     "i64", "float", "double", "bool", "bi", "code", "range", "list",
     "tuple", "dict", "slice", "abs", "max", "min", "sum", "pow", "sqrt",
     "floor", "ceil", "round", "random", "free", "clone", "id", "hash",
-    "exit", "new_buffer", "sizeof", "help", "dir", "save", "load",
+    "exit", "new_buffer", "sizeof", "str_from_ptr", "help", "dir", "save", "load",
     "clear", "timeit",
     "Exception", "ValueError", "TypeError", "IndexError", "KeyError",
     "ZeroDivisionError", "RuntimeError", "NameError", "AttributeError",

@@ -22,4 +22,3 @@ def dataclass(name, *args):
     end
     return Inter
 end
-print(dataclass("Person", ("name", str), ("age", int))("Alice", 18))

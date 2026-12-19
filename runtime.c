@@ -2678,6 +2678,61 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         runtime_new_buffer(result, args[0]);
         return;
     }
+    if (my_strcmp(name, "str_from_ptr") == 0) {
+        if (argc < 1) {
+            result->tag = VAL_STR;
+            result->s = my_strdup("");
+            return;
+        }
+        Value* pv = deref_ptr(args[0]);
+        if (pv->tag != VAL_INT && pv->tag != VAL_I64 &&
+            pv->tag != VAL_I32 && pv->tag != VAL_BOOL) {
+            runtime_raise_error("TypeError: str_from_ptr 的地址必须是整数");
+            return;
+        }
+        int64_t addr = pv->i;
+        int64_t len = -1;
+        if (argc >= 2) {
+            Value* lv = deref_ptr(args[1]);
+            if (lv->tag != VAL_INT && lv->tag != VAL_I64 &&
+                lv->tag != VAL_I32 && lv->tag != VAL_BOOL) {
+                runtime_raise_error("TypeError: str_from_ptr 的长度必须是整数");
+                return;
+            }
+            len = lv->i;
+            if (len < 0) len = -1;
+        }
+        if (addr == 0) {
+            if (len == 0) {
+                result->tag = VAL_STR;
+                result->s = my_strdup("");
+                return;
+            }
+            runtime_raise_error("ValueError: str_from_ptr 地址为空");
+            return;
+        }
+        const char* p = (const char*)(uintptr_t)addr;
+        if (len == 0) {
+            result->tag = VAL_STR;
+            result->s = my_strdup("");
+            return;
+        }
+        if (len < 0) {
+            result->tag = VAL_STR;
+            result->s = my_strdup(p ? p : "");
+            return;
+        }
+        char* buf = (char*)no_crt_alloc((size_t)len + 1);
+        if (!buf) {
+            runtime_raise_error("RuntimeError: 内存分配失败");
+            return;
+        }
+        memcpy(buf, p, (size_t)len);
+        buf[len] = 0;
+        result->tag = VAL_STR;
+        result->s = buf;
+        return;
+    }
     if (my_strcmp(name, "sizeof") == 0 && argc >= 1) {
         result->tag = VAL_INT;
         if (args[0]->tag == VAL_BUFFER)
@@ -5137,6 +5192,11 @@ void runtime_new_buffer(Value* result, Value* size) {
 void runtime_buffer_address(Value* result, Value* buf) {
     if (buf && buf->tag == VAL_STRUCT) {
         runtime_struct_address(result, buf);
+        return;
+    }
+    if (buf && buf->tag == VAL_STR) {
+        result->tag = VAL_INT;
+        result->i = (int64_t)(uintptr_t)(buf->s ? buf->s : "");
         return;
     }
     result->tag = VAL_INT;

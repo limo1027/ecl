@@ -1,4 +1,5 @@
 import copy
+import ctypes
 import math
 import random as _random
 import sys
@@ -24,6 +25,8 @@ class Interpreter:
         self.structs = None      # 延迟导入 dll_support.StructRegistry
         self.dll_libraries = {}  # path -> dll_support.NativeLibrary
         self._int_vm = None      # int 特化函数专用 VM（惰性创建）
+        # &str 返回的 UTF-8 字节缓冲区：必须保活，否则地址会悬空
+        self._str_addr_cache = {}
         self._init_builtins()
 
     # ============================================================
@@ -68,6 +71,7 @@ class Interpreter:
         g['exit'] = Cell(self._builtin_exit)
         g['new_buffer'] = Cell(self._builtin_new_buffer)
         g['sizeof'] = Cell(self._builtin_sizeof)
+        g['str_from_ptr'] = Cell(self._builtin_str_from_ptr)
         g['pop'] = Cell(self._builtin_pop)
         g['chr'] = Cell(self._builtin_chr)
         g['ord'] = Cell(self._builtin_ord)
@@ -523,6 +527,44 @@ class Interpreter:
             self.error("new_buffer 大小必须大于 0", None, 'ValueError')
         return EclBuffer(n)
 
+    def _str_bytes_address(self, s):
+        """取 str 的 UTF-8 字节首地址（缓存缓冲区保活）。"""
+        buf = self._str_addr_cache.get(s)
+        if buf is None:
+            buf = ctypes.create_string_buffer(s.encode('utf-8'))
+            self._str_addr_cache[s] = buf
+        return ctypes.addressof(buf)
+
+    def _builtin_str_from_ptr(self, ptr, length=-1):
+        """str_from_ptr(ptr, len = -1) -> str：从裸地址按 UTF-8 读字节构造 str。
+
+        len < 0（省略）时按 NUL 结尾读取；len >= 0 时读取恰好 len 字节。
+        """
+        if isinstance(ptr, bool) or not isinstance(ptr, int):
+            self.error(
+                f"str_from_ptr 的地址必须是整数，得到 {self._builtin_type(ptr)}",
+                None, 'TypeError')
+        addr = int(ptr)
+        if length is None:
+            n = -1
+        elif isinstance(length, bool) or not isinstance(length, int):
+            self.error(
+                f"str_from_ptr 的长度必须是整数，得到 {self._builtin_type(length)}",
+                None, 'TypeError')
+        else:
+            n = int(length)
+            if n < 0:
+                n = -1
+        if addr == 0:
+            if n == 0:
+                return ""
+            self.error("str_from_ptr 地址为空", None, 'ValueError')
+        try:
+            raw = ctypes.string_at(addr, n) if n >= 0 else ctypes.string_at(addr)
+        except Exception as e:
+            self.error(f"str_from_ptr 读取内存失败: {e}", None, 'RuntimeError')
+        return raw.decode('utf-8', errors='replace')
+
     def _builtin_sizeof(self, obj):
         if isinstance(obj, EclBuffer):
             return obj.size
@@ -894,6 +936,9 @@ class Interpreter:
             return obj.address()
         if isinstance(obj, EclStruct):
             return obj.address()
+        if isinstance(obj, str) and not isinstance(obj, WStr):
+            # 与 AOT 一致：&str 得到 UTF-8 字节首地址（NUL 结尾）
+            return self._str_bytes_address(obj)
         self.error(
             f"不能对 {self._builtin_type(obj)} 取地址", None, 'TypeError')
 

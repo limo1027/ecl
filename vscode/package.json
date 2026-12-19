@@ -2,13 +2,13 @@
     "name": "ecl-language",
     "displayName": "ECL Language Support",
     "description": "ECL (Easy Control Language) 语法高亮、LSP、运行/AOT 编译与 .eclc 反汇编预览",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "publisher": "lq",
     "engines": { "vscode": "^1.80.0" },
     "categories": ["Programming Languages"],
     "activationEvents": [
         "onLanguage:ecl",
-        "onLanguage:eclc",
+        "onCustomEditor:ecl.eclcViewer",
         "onCommand:ecl.run",
         "onCommand:ecl.compile",
         "onCommand:ecl.dump"
@@ -31,6 +31,14 @@
         "grammars": [
             { "language": "ecl", "scopeName": "source.ecl", "path": "./syntaxes/ecl.tmLanguage.json" },
             { "language": "eclc", "scopeName": "source.eclc", "path": "./syntaxes/eclc.tmLanguage.json" }
+        ],
+        "customEditors": [
+            {
+                "viewType": "ecl.eclcViewer",
+                "displayName": "ECLC 反汇编预览",
+                "selector": [{ "filenamePattern": "*.eclc" }],
+                "priority": "default"
+            }
         ],
         "commands": [
             {

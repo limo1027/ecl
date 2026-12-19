@@ -38,7 +38,9 @@ HEADER_SIZE = struct.calcsize(HEADER_FMT)
 # v4: 新增 ('exc_init', ...) 指令；默认参数值可以是 ('tmp', 临时变量)。
 # v5: 泛型函数在编译期特化成普通函数（f__int 之类），IR 里只有特化结果。
 # v6: 新增 ('pos', 行, 列) 指令（运行时错误定位）。
-IR_VERSION = 6
+# v7: 新增 ('iter', ...) / ('iter_next', ...) 迭代协议指令；生成器改由
+#     编译器降级成内部状态机类（不再在函数体 IR 里保留 yield 指令）。
+IR_VERSION = 7
 
 # 文本格式里 NULL 的哨兵（None 用 'None'，NULL 用 '#NULL#'）
 NULL_SENTINEL = '#NULL#'

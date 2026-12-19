@@ -12,7 +12,7 @@ from class_and_vars import (
     # 表达式
     Binary, Unary, Call, Literal, WStr, TupleExpr, ListExpr, DictExpr,
     RangeExpr, IfExpr, Attribute, Subscript, IsCheck, AddressOf,
-    Variable, Starred, CodeLiteral,
+    Variable, Starred, CodeLiteral, YieldExpr,
     # 值
     NULL, UNKNOWN, BUILTIN_TYPES
 )
@@ -425,7 +425,17 @@ class Parser:
     def parse_return(self):
         tok = self.current()
         self.advance()
-        if self.match('SYMBOL', ':') or self.match('EOF') or self.match('KEYWORD', 'end'):
+        nxt = self.current()
+        no_value = (
+            nxt is None
+            or self.match('SYMBOL', ':')
+            or self.match('EOF')
+            or (nxt.type == 'KEYWORD' and nxt.value in (
+                'end', 'finally', 'except', 'else', 'elif', 'case'))
+            # return 独占一行：下一行的语句不是返回值
+            or nxt.line != tok.line
+        )
+        if no_value:
             return ReturnStmt(None, line=tok.line, col=tok.col)
         val = self.parse_expr()
         return ReturnStmt(val, line=tok.line, col=tok.col)
@@ -1141,7 +1151,30 @@ class Parser:
 
         return node
 
+    def parse_yield(self):
+        """yield expr（yield 后面同一行没有表达式时产出 none）。"""
+        tok = self.current()
+        self.expect('KEYWORD', 'yield')
+        nxt = self.current()
+        # 没有值的 yield：行尾 / end / 右括号 / 分号 / 关键字边界
+        no_value = (
+            nxt is None
+            or nxt.type == 'EOF'
+            or nxt.line != tok.line
+            or (nxt.type == 'SYMBOL'
+                and nxt.value in (',', ')', ']', '}', ';', ':'))
+            or (nxt.type == 'KEYWORD'
+                and nxt.value in ('end', 'else', 'elif', 'except', 'finally',
+                                  'case'))
+        )
+        if no_value:
+            return YieldExpr(None, line=tok.line, col=tok.col)
+        value = self.parse_expr()
+        return YieldExpr(value, line=tok.line, col=tok.col)
+
     def parse_assignment(self):
+        if self.match('KEYWORD', 'yield'):
+            return self.parse_yield()
         left = self.parse_or_expr()
 
         if self.match('SYMBOL', '<-'):

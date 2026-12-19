@@ -17,14 +17,14 @@ BUILTIN_TYPES = {
     'int', 'i64', 'i32', 'str', 'float', 'double', 'bool', 'boolean',
     'list', 'dict', 'set', 'tuple', 'bytes', 'code', 'function',
     'any', 'none', 'null', 'unknown', 'bi', 'cstr', 'ptr', 'buffer',
-    'wstr',
+    'wstr', 'generator',
 }
 
 # 可以在 match 中作为类型模式使用的内置类型
 MATCH_TYPE_NAMES = {
     'int', 'i64', 'i32', 'str', 'float', 'double', 'bool', 'list', 'dict',
     'tuple', 'code', 'function', 'any', 'none', 'cstr', 'ptr', 'buffer',
-    'wstr',
+    'wstr', 'generator',
 }
 
 # C ABI 可用的类型（DLL 导出 / dll_import 签名）
@@ -66,14 +66,22 @@ KEYWORDS = {
     'with', 'match', 'case', 'goto', 'label', 'public', 'private',
     'const', 'True', 'False', 'true', 'false', 'None', 'null', 'none',
     'unknown', 'is',
-    'any', 'in', 'out', 'struct', 'dll_import',
+    'any', 'in', 'out', 'struct', 'dll_import', 'yield',
     'and', 'or', 'not', }
+
 OPERATORS = [
     '**=', '//=', '..=', '+=', '-=', '*=', '/=', '%=', '<->',
     '**', '//', '..', '==', '!=', '<=', '>=', '->', '<-', '<<', '>>',
     '+', '-', '*', '/', '%', '=', '<', '>', '!', '|', '&', '^', '~',
     '(', ')', '[', ']', '{', '}', '.', ',', ':', ';', '@',
 ]
+
+BUILTIN_EXC_NAMES = (
+    'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
+    'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
+    'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',
+    'StopIteration'
+)
 
 
 class Node:
@@ -111,6 +119,18 @@ class Binary(Expr):
     left: Expr
     op: str
     right: Expr
+    line: int = 0
+    col: int = 0
+
+
+@dataclass
+class YieldExpr(Expr):
+    """`yield expr`：挂起生成器并把 expr 产出给调用方。
+
+    value 为 None 时产出 none。yield 本身是表达式，其值是
+    调用方 send 的值（目前没有 send，所以是 none）。
+    """
+    value: Optional[Expr] = None
     line: int = 0
     col: int = 0
 
@@ -551,6 +571,27 @@ class Program:
     generic_templates: dict = field(default_factory=dict)
 
 
+def contains_yield(node):
+    """node 里是否含有 yield（不进入嵌套函数/类体）。"""
+    if isinstance(node, YieldExpr):
+        return True
+    # 嵌套定义里的 yield 属于那个函数，不属于当前函数
+    if isinstance(node, (FuncDefStmt, ClassDefStmt, DecoratorStmt)):
+        return False
+    if isinstance(node, (list, tuple)):
+        return any(contains_yield(x) for x in node)
+    if isinstance(node, dict):
+        return any(contains_yield(v) for v in node.values())
+    fields = getattr(node, '__dataclass_fields__', None)
+    if fields:
+        for fname in fields:
+            if fname in ('line', 'col'):
+                continue
+            if contains_yield(getattr(node, fname, None)):
+                return True
+    return False
+
+
 # ============================================================
 # 运行时值类型
 # ============================================================
@@ -880,6 +921,12 @@ class EclBuffer:
         self._buf = None
         self.size = 0
 
+    def __iter__(self):
+        for i in range(self.size):
+            if self._buf is None:
+                break
+            yield self.__getitem__(i)
+
     def __repr__(self):
         return f"<buffer {self.size}>"
 
@@ -937,6 +984,27 @@ class EclInstance:
 
     def __repr__(self):
         return f"<{self.cls.name} object>"
+
+
+class EclIterator:
+    """内建容器（list/dict/tuple/str/buffer）的迭代器。
+
+    同时实现 Python 迭代协议（供 list()/sum() 等内置函数使用）和
+    ECL 的 __iter__ / __next__ 属性（由解释器转接）。
+    """
+    __slots__ = ('_it',)
+
+    def __init__(self, iterator):
+        self._it = iter(iterator)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._it)
+
+    def __repr__(self):
+        return "<iterator>"
 
 
 class BaseProxy:

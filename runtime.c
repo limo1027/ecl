@@ -660,6 +660,7 @@ typedef enum {
     VAL_BUFFER   = 24,
     VAL_STRUCT   = 25,
     VAL_WSTR     = 26,
+    VAL_ITER     = 27,
 } ValTag;
 
 #define NORMALIZE_VALUE(v) do { \
@@ -716,6 +717,14 @@ void runtime_pow(Value* result, Value* a, Value* b);
 void runtime_to_tuple(Value* out, Value* src);
 static double my_sqrt(double x);
 
+// 迭代协议（迭代器实现见文件后部异常区之后）
+void runtime_get_iter(Value* out, Value* obj);
+int64_t runtime_iter_next(Value* out, Value* it);
+static void iter_method_iter(Value* result, Value** args, int argc);
+static void iter_method_next(Value* result, Value** args, int argc);
+static void collect_iterable(Value* result, Value* v);
+void runtime_type(Value* result, Value* v);
+
 // ============================================================
 // 变量表
 // ============================================================
@@ -746,7 +755,8 @@ Value* get_var_slot(const char* name) {
         static const char* exc_names[] = {
             "Exception", "ValueError", "TypeError", "IndexError",
             "KeyError", "ZeroDivisionError", "RuntimeError", "NameError",
-            "AttributeError", "ConstChangingError", "SyntaxError", 0
+            "AttributeError", "ConstChangingError", "SyntaxError",
+            "DllNotFoundError", "OSError", "StopIteration", 0
         };
         for (int i = 0; exc_names[i]; i++) {
             if (my_strcmp(name, exc_names[i]) == 0) {
@@ -764,7 +774,7 @@ Value* get_var_slot(const char* name) {
         static const char* type_names[] = {
             "str", "int", "float", "double", "bool", "i64", "i32",
             "bi", "list", "tuple", "dict", "buffer", "wstr", "code",
-            "function", 0
+            "function", "generator", 0
         };
         for (int i = 0; type_names[i]; i++) {
             if (my_strcmp(name, type_names[i]) == 0) {
@@ -855,6 +865,9 @@ typedef void (*EclFuncPtr)(Value* result, Value** args, int argc);
 typedef struct EclList { int64_t shared; int64_t len, cap; Value* items; } EclList;
 typedef struct EclDictEntry { Value key; Value val; struct EclDictEntry* next; struct EclDictEntry* order_next; } EclDictEntry;
 typedef struct EclDict { int64_t shared; int64_t size; int64_t bucket_count; EclDictEntry** buckets; EclDictEntry* head; EclDictEntry* tail; } EclDict;
+
+// 内建容器迭代器：kind 0=list/tuple，1=str，2=dict(键)，3=buffer
+typedef struct EclIter { int64_t kind; Value source; int64_t index; } EclIter;
 
 // ============================================================
 // 前置声明
@@ -1349,6 +1362,9 @@ static void print_value_inner(Value* v, int quote_str) {
         write_str(">", 1);
         break;
     }
+    case VAL_ITER:
+        write_str("<iterator>", 10);
+        break;
     case VAL_STRUCT: {
         const char* n = ((EclStruct*)v->ptr)->type_name;
         write_str("<", 1);
@@ -1728,6 +1744,17 @@ void runtime_add(Value* result, Value* a, Value* b) {
         s[la + lb] = '\0';
         result->tag = VAL_STR;
         result->s = s;
+        return;
+    }
+    if ((a->tag == VAL_LIST && b->tag == VAL_LIST) ||
+        (a->tag == VAL_TUPLE && b->tag == VAL_TUPLE)) {
+        EclList* la = (EclList*)a->ptr;
+        EclList* lb = (EclList*)b->ptr;
+        EclList* out = list_new();
+        for (int64_t i = 0; i < la->len; i++) list_push_raw(out, la->items[i]);
+        for (int64_t i = 0; i < lb->len; i++) list_push_raw(out, lb->items[i]);
+        result->tag = a->tag;
+        result->ptr = out;
         return;
     }
     if (a->tag == VAL_BIGINT || b->tag == VAL_BIGINT) {
@@ -2348,7 +2375,7 @@ static void builtin_write(Value* result, Value** args, int argc, int err) {
     result->tag = VAL_NONE; result->i = 0;
 }
 
-static void builtin_list(Value* result, Value* v) {
+static void collect_iterable(Value* result, Value* v) {
     EclList* l = list_new();
     if (v->tag == VAL_LIST || v->tag == VAL_TUPLE) {
         EclList* src = (EclList*)v->ptr;
@@ -2359,8 +2386,26 @@ static void builtin_list(Value* result, Value* v) {
         EclDict* d = (EclDict*)v->ptr;
         for (EclDictEntry* e = d->head; e; e = e->order_next)
             list_push_raw(l, e->key);
+    } else if (v->tag == VAL_BUFFER) {
+        EclBuffer* b = (EclBuffer*)v->ptr;
+        for (int64_t i = 0; i < b->size; i++) {
+            Value item; item.tag = VAL_INT; item.i = b->data[i];
+            list_push_raw(l, item);
+        }
+    } else if (v->tag == VAL_ITER || v->tag == VAL_INSTANCE) {
+        Value it;
+        runtime_get_iter(&it, v);
+        for (;;) {
+            Value item;
+            if (!runtime_iter_next(&item, &it)) break;
+            list_push_raw(l, item);
+        }
     }
     result->tag = VAL_LIST; result->ptr = l;
+}
+
+static void builtin_list(Value* result, Value* v) {
+    collect_iterable(result, v);
 }
 
 void runtime_builtin_call(Value* result, const char* name, Value** args,
@@ -2496,8 +2541,14 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         int want_max = my_strcmp(name, "max") == 0;
         Value** list = args; int64_t n = argc;
         EclList* l = 0;
+        Value collected;
         if (argc == 1 && (args[0]->tag == VAL_LIST || args[0]->tag == VAL_TUPLE)) {
             l = (EclList*)args[0]->ptr; n = l->len;
+        } else if (argc == 1 && (args[0]->tag == VAL_ITER ||
+                                 args[0]->tag == VAL_INSTANCE ||
+                                 args[0]->tag == VAL_BUFFER)) {
+            collect_iterable(&collected, args[0]);
+            l = (EclList*)collected.ptr; n = l->len;
         }
         if (n <= 0) return;
         Value best = l ? l->items[0] : *args[0];
@@ -2514,6 +2565,12 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         Value total; total.tag = VAL_INT; total.i = 0;
         if (args[0]->tag == VAL_LIST || args[0]->tag == VAL_TUPLE) {
             EclList* l = (EclList*)args[0]->ptr;
+            for (int64_t i = 0; i < l->len; i++) runtime_add(&total, &total, &l->items[i]);
+        } else if (args[0]->tag == VAL_INSTANCE || args[0]->tag == VAL_ITER ||
+                   args[0]->tag == VAL_BUFFER) {
+            Value collected;
+            collect_iterable(&collected, args[0]);
+            EclList* l = (EclList*)collected.ptr;
             for (int64_t i = 0; i < l->len; i++) runtime_add(&total, &total, &l->items[i]);
         }
         *result = total; value_share(result);
@@ -3357,6 +3414,25 @@ static void runtime_code_run(Value* result, Value** args, int argc) {
 }
 
 void runtime_get_attr(Value* out, Value* obj, const char* name) {
+    if (obj->tag == VAL_ITER) {
+        if (my_strcmp(name, "__iter__") == 0) {
+            *out = make_bound_builtin(obj, (void*)iter_method_iter);
+            return;
+        }
+        if (my_strcmp(name, "__next__") == 0) {
+            *out = make_bound_builtin(obj, (void*)iter_method_next);
+            return;
+        }
+        out->tag = is_dunder(name) ? VAL_NULL : VAL_NONE;
+        out->i = 0;
+        return;
+    }
+    if ((obj->tag == VAL_LIST || obj->tag == VAL_TUPLE ||
+         obj->tag == VAL_STR || obj->tag == VAL_DICT ||
+         obj->tag == VAL_BUFFER) && my_strcmp(name, "__iter__") == 0) {
+        *out = make_bound_builtin(obj, (void*)iter_method_iter);
+        return;
+    }
     if (obj->tag == VAL_STRUCT) {
         runtime_struct_get_field(out, obj, name);
         return;
@@ -3859,6 +3935,7 @@ static int format_value(Value* v, char* out, int cap, int quote_str) {
         break;
     case VAL_NULL: PUTS("null"); break;
     case VAL_NONE: PUTS("none"); break;
+    case VAL_ITER: PUTS("<iterator>"); break;
     case VAL_UNKNOWN: PUTS("unknown"); break;
     case VAL_BIGINT: {
         char* s = bi_to_dec((EclBigInt*)v->ptr);
@@ -4199,6 +4276,7 @@ void runtime_type(Value* result, Value* v) {
     case VAL_DOUBLE:   result->s = my_strdup("double"); break;
     case VAL_STR:      result->s = my_strdup("str"); break;
     case VAL_BUFFER:   result->s = my_strdup("buffer"); break;
+    case VAL_ITER:     result->s = my_strdup("iterator"); break;
     case VAL_STRUCT:   result->s = my_strdup(((EclStruct*)v->ptr)->type_name); break;
     case VAL_WSTR:     result->s = my_strdup("wstr"); break;
     case VAL_LIST:     result->s = my_strdup("list"); break;
@@ -4220,7 +4298,13 @@ void runtime_type(Value* result, Value* v) {
     case VAL_BOUND:    result->s = my_strdup("function"); break;
     case VAL_CLASS:    result->s = my_strdup("class"); break;
     case VAL_BIGINT:   result->s = my_strdup("bi"); break;
-    case VAL_INSTANCE: result->s = ((EclInstance*)v->ptr)->cls->name; break;
+    case VAL_INSTANCE: {
+        EclClass* cls = ((EclInstance*)v->ptr)->cls;
+        // 编译器降级的生成器类带 __generator__ 标记方法
+        result->s = my_strdup(find_method(cls, "__generator__")
+                              ? "generator" : cls->name);
+        break;
+    }
     default:           result->s = my_strdup("unknown"); break;
     }
 }
@@ -4398,6 +4482,11 @@ void runtime_is_type(Value* out, Value* v, const char* name) {
     else if (my_strcmp(name, "code") == 0) r = (v->tag == VAL_CODE);
     else if (my_strcmp(name, "buffer") == 0) r = (v->tag == VAL_BUFFER);
     else if (my_strcmp(name, "wstr") == 0) r = (v->tag == VAL_WSTR);
+    else if (my_strcmp(name, "iterator") == 0) r = (v->tag == VAL_ITER);
+    else if (my_strcmp(name, "generator") == 0) {
+        if (v->tag == VAL_INSTANCE)
+            r = find_method(((EclInstance*)v->ptr)->cls, "__generator__") != 0;
+    }
     else if (my_strcmp(name, "function") == 0)
         r = (v->tag == VAL_FUNCTION || v->tag == VAL_BOUND);
     else if (v->tag == VAL_INSTANCE)
@@ -4435,6 +4524,12 @@ void runtime_iter_list(Value* out, Value* v) {
         EclDict* d = (EclDict*)v->ptr;
         for (EclDictEntry* e = d->head; e; e = e->order_next)
             list_push_raw(l, e->key);
+    } else if (v->tag == VAL_BUFFER) {
+        EclBuffer* b = (EclBuffer*)v->ptr;
+        for (int64_t i = 0; i < b->size; i++) {
+            Value item; item.tag = VAL_INT; item.i = b->data[i];
+            list_push_raw(l, item);
+        }
     } else {
         runtime_raise_error("TypeError: 对象不可迭代");
     }
@@ -4847,6 +4942,182 @@ void runtime_push_exception(jmp_buf_t* env) {
 }
 void runtime_pop_exception() {
     if (exception_depth > 0) exception_depth--;
+}
+
+// ============================================================
+// 迭代协议（__iter__ / __next__）与内建容器迭代器
+// ============================================================
+static void iter_msg_raise(const char* a, const char* b, const char* c) {
+    char buf[320];
+    int n = 0;
+    const char* parts[3];
+    parts[0] = a; parts[1] = b; parts[2] = c;
+    for (int i = 0; i < 3; i++) {
+        const char* p = parts[i];
+        if (!p) continue;
+        while (*p && n < 310) buf[n++] = *p++;
+    }
+    buf[n] = 0;
+    runtime_raise_error(buf);
+}
+
+static EclIter* make_native_iter(Value* v) {
+    EclIter* it = (EclIter*)no_crt_alloc(sizeof(EclIter));
+    it->index = 0;
+    it->source = *v;
+    value_share(&it->source);
+    if (v->tag == VAL_STR) it->kind = 1;
+    else if (v->tag == VAL_DICT) it->kind = 2;
+    else if (v->tag == VAL_BUFFER) it->kind = 3;
+    else it->kind = 0;
+    return it;
+}
+
+static void iter_method_iter(Value* result, Value** args, int argc) {
+    result->tag = VAL_NONE;
+    result->i = 0;
+    if (argc < 1) return;
+    Value* v = args[0];
+    if (v->tag == VAL_ITER) {
+        *result = *v;
+        value_share(result);
+        return;
+    }
+    if (v->tag == VAL_LIST || v->tag == VAL_TUPLE || v->tag == VAL_STR ||
+        v->tag == VAL_DICT || v->tag == VAL_BUFFER) {
+        result->tag = VAL_ITER;
+        result->ptr = make_native_iter(v);
+        return;
+    }
+    runtime_raise_error("TypeError: 对象不可迭代");
+}
+
+static void iter_method_next(Value* result, Value** args, int argc) {
+    result->tag = VAL_NONE;
+    result->i = 0;
+    if (argc < 1) return;
+    if (!runtime_iter_next(result, args[0])) {
+        runtime_raise_error("StopIteration: 迭代器已耗尽");
+    }
+}
+
+void runtime_get_iter(Value* out, Value* obj) {
+    out->tag = VAL_NONE;
+    out->i = 0;
+    if (!obj) {
+        runtime_raise_error("TypeError: 对象不可迭代");
+        return;
+    }
+    if (obj->tag == VAL_ITER) {
+        *out = *obj;
+        value_share(out);
+        return;
+    }
+    if (obj->tag == VAL_LIST || obj->tag == VAL_TUPLE || obj->tag == VAL_STR ||
+        obj->tag == VAL_DICT || obj->tag == VAL_BUFFER) {
+        out->tag = VAL_ITER;
+        out->ptr = make_native_iter(obj);
+        return;
+    }
+    if (obj->tag == VAL_INSTANCE) {
+        Value m;
+        runtime_get_attr(&m, obj, "__iter__");
+        if (m.tag == VAL_NULL || m.tag == VAL_NONE) {
+            const char* cls_name = ((EclInstance*)obj->ptr)->cls->name;
+            iter_msg_raise("TypeError: 对象 '", cls_name,
+                           "' 不可迭代（没有 __iter__）");
+            return;
+        }
+        runtime_call(out, &m, 0, 0);
+        return;
+    }
+    if (obj->tag == VAL_EXCLASS) {
+        iter_msg_raise("TypeError: ", obj->s, " 不可迭代");
+        return;
+    }
+    {
+        Value tn;
+        runtime_type(&tn, obj);
+        iter_msg_raise("TypeError: ", tn.tag == VAL_STR ? tn.s : "对象",
+                       " 不可迭代");
+    }
+}
+
+int64_t runtime_iter_next(Value* out, Value* it) {
+    out->tag = VAL_NONE;
+    out->i = 0;
+    if (!it) {
+        runtime_raise_error("TypeError: 对象不是迭代器");
+        return 0;
+    }
+    if (it->tag == VAL_ITER) {
+        EclIter* iter = (EclIter*)it->ptr;
+        if (iter->kind == 0) {
+            EclList* l = (EclList*)iter->source.ptr;
+            if (iter->index >= l->len) return 0;
+            *out = l->items[iter->index++];
+            value_share(out);
+            return 1;
+        }
+        if (iter->kind == 1) {
+            const char* s = iter->source.s ? iter->source.s : "";
+            int64_t n = utf8_len(s);
+            if (iter->index >= n) return 0;
+            const char* p = utf8_at(s, iter->index);
+            int len = p ? utf8_seq_len(p) : 0;
+            out->tag = VAL_STR;
+            out->s = utf8_substr(p ? p : "", len);
+            iter->index++;
+            return 1;
+        }
+        if (iter->kind == 2) {
+            EclDict* d = (EclDict*)iter->source.ptr;
+            EclDictEntry* e = d->head;
+            for (int64_t i = 0; i < iter->index && e; i++)
+                e = e->order_next;
+            if (!e) return 0;
+            *out = e->key;
+            value_share(out);
+            iter->index++;
+            return 1;
+        }
+        if (iter->kind == 3) {
+            EclBuffer* b = (EclBuffer*)iter->source.ptr;
+            if (iter->index >= b->size) return 0;
+            out->tag = VAL_INT;
+            out->i = b->data[iter->index++];
+            return 1;
+        }
+        return 0;
+    }
+    {
+        Value m;
+        runtime_get_attr(&m, it, "__next__");
+        if (m.tag == VAL_NULL || m.tag == VAL_NONE) {
+            Value tn;
+            runtime_type(&tn, it);
+            iter_msg_raise("TypeError: ", tn.tag == VAL_STR ? tn.s : "对象",
+                           " 不是迭代器（没有 __next__）");
+            return 0;
+        }
+        // 自定义 __next__ / 生成器 __next__ 可能抛 StopIteration：
+        // 在这里就地捕获它，返回 0 给 for 循环；其它异常继续向外抛。
+        jmp_buf_t env;
+        if (runtime_setjmp(&env) == 0) {
+            runtime_push_exception(&env);
+            runtime_call(out, &m, 0, 0);
+            runtime_pop_exception();
+            return 1;
+        }
+        if (exc_active && exc_type &&
+            my_strcmp(exc_type, "StopIteration") == 0) {
+            exc_active = 0;
+            clear_exc_value();
+            return 0;
+        }
+        runtime_reraise();
+        return 0;
+    }
 }
 
 // ============================================================

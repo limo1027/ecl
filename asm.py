@@ -171,7 +171,8 @@ class AsmGenerator:
                 'runtime_pop_exception', 'runtime_raise_error',
                 'runtime_to_bi', 'runtime_store_share', 'runtime_free',
                 'runtime_match_eq', 'runtime_is_type', 'runtime_to_tuple',
-                'runtime_iter_list', 'runtime_list_extend',
+                'runtime_iter_list', 'runtime_get_iter', 'runtime_iter_next',
+                'runtime_list_extend',
                 'runtime_dict_update', 'runtime_expect_len',
                 'runtime_convert', 'runtime_using_enter',
                 'runtime_get_attr_opt', 'runtime_class_add_base',
@@ -332,6 +333,10 @@ class AsmGenerator:
         'list', 'tuple', 'dict', 'slice', 'abs', 'max', 'min', 'sum', 'pow',
         'sqrt', 'floor', 'ceil', 'round', 'random', 'clone', 'id', 'hash',
         'exit', 'new_buffer', 'sizeof', 'global', 'last', 'self',
+        'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
+        'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
+        'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',
+        'StopIteration',
     }
 
     def _compute_method_caps(self, func_ops, nested_ops, main_ops):
@@ -961,6 +966,10 @@ class AsmGenerator:
             self.gen_list_extend(op)
         elif kind == 'iter_list':
             self.gen_iter_list(op)
+        elif kind == 'iter':
+            self.gen_iter(op)
+        elif kind == 'iter_next':
+            self.gen_iter_next(op)
         elif kind == 'to_tuple':
             self.gen_to_tuple(op)
         elif kind == 'dict_update':
@@ -2018,6 +2027,28 @@ class AsmGenerator:
             f"    lea rcx, [rbp{offd}]\n"
             f"    lea rdx, [rbp{offs}]\n"
             f"    call runtime_iter_list")
+
+    def gen_iter(self, op):
+        # it <- obj.__iter__()（内建容器返回原生迭代器，实例调用其方法）
+        _, dest, src = op
+        offd = self.alloc_temp(dest)
+        offs = self.alloc_temp(src)
+        self.emit(
+            f"    lea rcx, [rbp{offd}]\n"
+            f"    lea rdx, [rbp{offs}]\n"
+            f"    call runtime_get_iter")
+
+    def gen_iter_next(self, op):
+        # x <- it.__next__()；runtime_iter_next 返回 0 表示 StopIteration
+        _, dest, src, end_label = op
+        offd = self.alloc_temp(dest)
+        offs = self.alloc_temp(src)
+        self.emit(
+            f"    lea rcx, [rbp{offd}]\n"
+            f"    lea rdx, [rbp{offs}]\n"
+            f"    call runtime_iter_next")
+        self.emit("    test rax, rax")
+        self.emit(f"    jz {end_label}")
 
     def gen_to_tuple(self, op):
         _, dest, src = op

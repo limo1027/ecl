@@ -89,13 +89,13 @@
         },
         "types": {
             "name": "support.type.ecl",
-            "match": "\\b(int|i64|i32|float|double|bool|list|dict|tuple|code|str|cstr|ptr|wstr|bi|buffer|none|null|unknown|any|public|private|const)\\b"
+            "match": "\\b(int|i64|i32|float|double|bool|list|dict|tuple|code|str|cstr|ptr|wstr|bi|buffer|generator|none|null|unknown|any|public|private|const)\\b"
         },
         "keywords": {
             "patterns": [
                 {
                     "name": "keyword.control.ecl",
-                    "match": "\\b(and|or|not|is|if|elif|else|while|for|in|match|case|try|except|finally|as|with|using|return|break|continue|goto|raise|end)\\b"
+                    "match": "\\b(and|or|not|is|if|elif|else|while|for|in|match|case|try|except|finally|as|with|using|return|break|continue|goto|raise|end|yield)\\b"
                 },
                 {
                     "name": "keyword.declaration.ecl",
@@ -106,7 +106,7 @@
         },
         "builtin-funcs": {
             "name": "support.function.builtin.ecl",
-            "match": "\\b(print|write|input|eprint|bi|type|code|len|range|slice|abs|max|min|sum|pow|sqrt|floor|ceil|round|random|free|clone|id|hash|exit|Exception|ValueError|TypeError|IndexError|KeyError|ZeroDivisionError|RuntimeError|NameError|DllNotFoundError)\\b"
+            "match": "\\b(print|write|input|eprint|bi|type|code|len|range|slice|abs|max|min|sum|pow|sqrt|floor|ceil|round|random|free|clone|id|hash|exit|new_buffer|sizeof|Exception|ValueError|TypeError|IndexError|KeyError|ZeroDivisionError|RuntimeError|NameError|AttributeError|ConstChangingError|SyntaxError|DllNotFoundError|OSError|StopIteration)\\b"
         },
         "numbers": {
             "patterns": [

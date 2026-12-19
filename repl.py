@@ -34,7 +34,8 @@ BUILTIN_NAMES = [
     "clear", "timeit",
     "Exception", "ValueError", "TypeError", "IndexError", "KeyError",
     "ZeroDivisionError", "RuntimeError", "NameError", "AttributeError",
-    "ConstChangingError", "SyntaxError", "DllNotFoundError",
+    "ConstChangingError", "SyntaxError", "DllNotFoundError", "OSError",
+    "StopIteration",
     "True", "False", "true", "false", "none", "null", "unknown",
 ]
 

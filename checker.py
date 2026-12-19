@@ -18,18 +18,18 @@ from class_and_vars import (
     IfStmt, WhileStmt, ForStmt, TryStmt, WithStmt, MatchStmt,
     MatchWildcard, MatchType, MatchMulti,
     BreakStmt, ContinueStmt, GotoStmt, LabelStmt, ReturnStmt, RaiseStmt,
-    ExprStmt, Assign, UnpackAssignStmt, UnpackTarget, Swap, DefineStmt,
+    ExprStmt, Assign, UnpackAssignStmt, Swap, DefineStmt,
     ExternalExec,
     # 表达式
     Binary, Unary, Call, Literal, WStr, TupleExpr, ListExpr, DictExpr,
     RangeExpr, IfExpr, Attribute, Subscript, IsCheck, AddressOf,
-    Variable, Starred, CodeLiteral,
+    Variable, Starred, CodeLiteral, YieldExpr,
     # 值
-    NULL, UNKNOWN, BUILTIN_TYPES,
+    NULL, UNKNOWN, BUILTIN_TYPES, contains_yield,
 
     # 类型
     C_ABI_TYPES, STRUCT_SCALAR_TYPES,
-    I32, I64, MATCH_TYPE_NAMES
+    I32, I64, MATCH_TYPE_NAMES,
 )
 from ast_parse import ParseError, Parser
 from token_parse import split_token, LexerError
@@ -44,14 +44,16 @@ BUILTIN_NAMES = {
     'random', 'free', 'clone', 'id', 'hash', 'exit', 'chr', 'ord',
     'new_buffer', 'sizeof',
     'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
-    'ZeroDivisionError', 'RuntimeError', 'NameError', 'ConstChangingError',
-    'DllNotFoundError',
+    'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
+    'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',
+    'StopIteration'
 }
 
 NUMERIC_TYPES = {'int', 'i64', 'i32', 'float', 'double'}
 SCALAR_TYPES = {'int', 'i64', 'i32', 'float', 'double', 'str', 'bool',
                 'none', 'null', 'unknown', 'code', 'function', 'list',
-                'dict', 'tuple', 'cstr', 'ptr'}
+                'dict', 'tuple', 'cstr', 'ptr', 'buffer', 'wstr',
+                'generator'}
 
 
 class Checker:
@@ -66,6 +68,10 @@ class Checker:
         self.match_depth = 0
         self.in_function = 0
         self.in_class = 0
+        # 当前是否直接处于类体（不是类的方法体里）
+        self.class_body_depth = 0
+        # 当前函数是否是生成器（嵌套函数各有自己的栈顶）
+        self.generator_stack = []
         self.labels = set()
         self.warnings = []
         # using 栈: 每层块一个 frame(list of desc)
@@ -462,6 +468,11 @@ class Checker:
                 raise CheckError(
                     "null 不能作为返回值（请用 none）",
                     line=stmt.line, col=stmt.col)
+            if stmt.value is not None and self.generator_stack \
+                    and self.generator_stack[-1]:
+                raise CheckError(
+                    "生成器里的 return 不能带值（return 无值表示结束生成器）",
+                    line=stmt.line, col=stmt.col)
             if stmt.value is not None and isinstance(stmt.value, Literal) \
                     and stmt.value.value is UNKNOWN:
                 raise CheckError(
@@ -611,6 +622,7 @@ class Checker:
     # ---------- 函数 / 方法检查 ----------
 
     def _register_signature(self, stmt):
+        is_gen = contains_yield(stmt.body)
         sig = {
             'param_types': [p.get('type') for p in stmt.params],
             'param_names': [p['name'] for p in stmt.params],
@@ -618,7 +630,9 @@ class Checker:
                 1 for p in stmt.params if p.get('default') is not None),
             'param_defaults': [p.get('default') is not None
                                for p in stmt.params],
-            'return_type': stmt.return_type,
+            # 生成器函数调用返回生成器实例（而不是函数体返回值）
+            'return_type': 'generator' if is_gen else stmt.return_type,
+            'is_generator': is_gen,
             'varargs_type': getattr(stmt, 'varargs_type', None),
             'kwargs_type': getattr(stmt, 'kwargs_type', None),
             'varargs_index': getattr(stmt, 'varargs_index', None),
@@ -765,8 +779,13 @@ class Checker:
 
     def _check_generic_body(self, templ):
         """检查泛型模板的函数体（占位符 T 当通配符）。"""
+        if contains_yield(templ.body):
+            raise CheckError(
+                f"泛型函数 '{templ.name}' 暂不支持 yield（生成器）",
+                line=templ.line, col=templ.col)
         old_tparam = self.type_param
         self.type_param = templ.type_param
+        self.generator_stack.append(False)
         try:
             for p in templ.params:
                 if p.get('default') is not None:
@@ -786,6 +805,7 @@ class Checker:
                 self.pop_scope()
         finally:
             self.type_param = old_tparam
+            self.generator_stack.pop()
 
     def check_function_def(self, stmt):
         if stmt.is_generic:
@@ -795,6 +815,12 @@ class Checker:
                 "泛型函数只能在顶层定义",
                 line=stmt.line, col=stmt.col)
         self._register_signature(stmt)
+        is_gen = contains_yield(stmt.body)
+        if is_gen and stmt.return_type not in (None, 'generator'):
+            raise CheckError(
+                f"生成器函数 '{stmt.name}' 的返回类型是 generator，"
+                f"不能显式注解成 '{stmt.return_type}'",
+                line=stmt.line, col=stmt.col)
         # 默认值在定义处求值（在函数作用域之外），先单独检查一遍
         for p in stmt.params:
             if p.get('default') is not None:
@@ -810,12 +836,20 @@ class Checker:
             self.declare(stmt.kwargs, 'dict', annotated=True, node=stmt)
 
         old_return = self.current_return_type
-        self.current_return_type = stmt.return_type
+        # 生成器里 return 无值，不参与返回值类型检查。
+        self.current_return_type = None if is_gen else stmt.return_type
         self.in_function += 1
-        self._check_function_block(stmt.body)
-        self.in_function -= 1
-        self.current_return_type = old_return
-        self.pop_scope()
+        self.generator_stack.append(is_gen)
+        old_class_body = self.class_body_depth
+        self.class_body_depth = 0
+        try:
+            self._check_function_block(stmt.body)
+        finally:
+            self.class_body_depth = old_class_body
+            self.generator_stack.pop()
+            self.in_function -= 1
+            self.current_return_type = old_return
+            self.pop_scope()
 
     def _register_class_info(self, stmt, class_name, bases=()):
         """登记类名、直接方法名与基类（供 @@ 的 __exec__ 检查使用）。"""
@@ -845,6 +879,7 @@ class Checker:
                 self.warn(f"基类 '{base}' 未定义", stmt)
         self.in_class += 1
         self.push_scope()
+        self.class_body_depth += 1
         try:
             for s in stmt.body:
                 if isinstance(s, FuncDefStmt):
@@ -852,6 +887,7 @@ class Checker:
                 else:
                     self.check_statement(s)
         finally:
+            self.class_body_depth -= 1
             self.pop_scope()
             self.in_class -= 1
 
@@ -861,6 +897,12 @@ class Checker:
                 "泛型函数只能在顶层定义（不能写在类里）",
                 line=method_stmt.line, col=method_stmt.col)
         self._register_signature(method_stmt)
+        is_gen = contains_yield(method_stmt.body)
+        if is_gen and method_stmt.return_type not in (None, 'generator'):
+            raise CheckError(
+                f"生成器函数 '{method_stmt.name}' 的返回类型是 generator，"
+                f"不能显式注解成 '{method_stmt.return_type}'",
+                line=method_stmt.line, col=method_stmt.col)
         # 默认值在类定义处求值（此时 self 还不存在），单独检查
         for p in method_stmt.params:
             if p.get('default') is not None:
@@ -884,12 +926,19 @@ class Checker:
                          node=method_stmt)
 
         old_return = self.current_return_type
-        self.current_return_type = method_stmt.return_type
+        self.current_return_type = None if is_gen else method_stmt.return_type
         self.in_function += 1
-        self._check_function_block(method_stmt.body)
-        self.in_function -= 1
-        self.current_return_type = old_return
-        self.pop_scope()
+        self.generator_stack.append(is_gen)
+        old_class_body = self.class_body_depth
+        self.class_body_depth = 0
+        try:
+            self._check_function_block(method_stmt.body)
+        finally:
+            self.class_body_depth = old_class_body
+            self.generator_stack.pop()
+            self.in_function -= 1
+            self.current_return_type = old_return
+            self.pop_scope()
 
     # ---------- 循环检查 ----------
 
@@ -904,8 +953,12 @@ class Checker:
         else:
             it = self.check_expr(stmt.iterable)
             it_base = it.split('[')[0].strip().split()[0] if it else None
-            if it_base not in ('list', 'tuple', 'str', 'dict', 'range',
-                               'unknown', None):
+            # 自定义类可能实现 __iter__，生成器是 Iterable
+            iterable_ok = (
+                it_base in ('list', 'tuple', 'str', 'dict', 'range',
+                            'unknown', None, 'any', 'buffer', 'generator')
+                or it_base in self.known_classes)
+            if not iterable_ok:
                 self.warn(f"for 遍历的对象类型是 {it}，可能无法迭代", stmt)
 
         self.push_scope()
@@ -1020,6 +1073,15 @@ class Checker:
                     f"code 字符串语法错误: {e}",
                     line=expr.line, col=expr.col)
             return 'code'
+
+        if isinstance(expr, YieldExpr):
+            if self.in_function == 0 or self.class_body_depth > 0:
+                raise CheckError(
+                    "yield 只能在函数体里使用（不能在类体/顶层）",
+                    line=expr.line, col=expr.col)
+            if expr.value is not None:
+                self.check_expr(expr.value)
+            return 'none'
 
         if isinstance(expr, ExternalExec):
             return self.check_external_exec(expr)

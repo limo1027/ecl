@@ -41,9 +41,11 @@
   - code:    代码字符串, 可以用 run() 运行；
              也可作为 @@X(code) 的输入，交给外部语言解析器
   - struct:  结构体 (声明内存布局；可作为普通变量类型，也用于 dll_import 签名)
+  - buffer:  裸字节缓冲区，new_buffer(n) 创建，支持下标读写
+  - generator: 生成器 (函数体含 yield 时调用返回的实例)
 
-* 下标访问 (list / dict / tuple / str 一致)
-  - list[i] / tuple[i] / str[i] 越界 → IndexError
+* 下标访问 (list / dict / tuple / str / buffer 一致)
+  - list[i] / tuple[i] / str[i] / buffer[i] 越界 → IndexError
   - dict[k] 缺 key → KeyError（消息里带那个 key）
   - 对不可下标的对象取下标 / 下标赋值 → TypeError
   - 下标可以是 int / i64 / i32 / bool；负下标从末尾数
@@ -53,6 +55,7 @@
   - str:     字符串, 长度任意
   - cstr:    C 风格字符串 (char*, dll_import 用)
   - ptr:     裸指针 (void*, dll_import 用)
+  - wstr:    宽字符串 (w"...")
   - none:    显式空值 (唯一可作为右值/返回值的空值)；大写 None 等价
   - null:    空指针 (释放内存或未初始化后的状态)
   - unknown: 未定义就使用变量时得到的特殊值
@@ -88,6 +91,7 @@ small <- 2\e-3      # 2 × 10^-3
 s1 <- "Hello"
 s2 <- "你好, $name"  # 插值字符串
 s3 <- "Result: ${1 + 2}" # 表达式插值
+ws <- w"wide"        # 宽字符串
 
 # 代码对象
 c <- `int x <- 42`  # 反引号定义代码块
@@ -300,6 +304,69 @@ print(max2(2.5, 1.5))    # 自动特化成 max2__float
     解释执行和 AOT 走同一份特化结果；AOT 下就是普通裸函数，零装箱。
   - AOT 与解释器的结果逐字节一致。
 
+8. 生成器（yield）
+def gen() -> generator:
+    yield 1
+    yield 2
+end
+
+g <- gen()          # 返回生成器实例，不执行函数体
+for x in g:         # 迭代：产出 1, 2
+    print(x)
+end
+
+* 语义
+  - 函数体含 yield → 函数是生成器函数，调用返回生成器实例。
+  - yield expr：挂起当前执行，把 expr 产出给调用方；恢复时从下一行继续。
+  - yield 是表达式：x <- yield 1 把"调用方 send 的值"赋给 x。
+  - 生成器是 Iterable：for x in gen()、list(gen()) 都能用。
+  - 生成器只能迭代一次；耗尽后再迭代得到空（或 StopIteration）。
+  - return 在生成器里：结束生成器（return 无值）。
+
+* 约束
+  - yield 只能在函数体里（不能在类体/顶层）。
+  - 生成器函数返回类型是 generator，不要显式注解成别的类型。
+  - yield 在 try/finally 里：正常耗尽时 finally 执行；提前丢弃的清理暂不支持。
+  - 暂不支持 g.send(v) / g.throw(exc) / yield from（后续可加）。
+
+9. 迭代协议（__iter__ / __next__）
+def __iter__() -> any:
+    return self        # 生成器/迭代器返回自己
+end
+
+def __next__() -> any:
+    if 还有值:
+        return 下一个值
+    end
+    raise StopIteration
+end
+
+* 语义
+  - for x in obj 先调 obj.__iter__() 拿迭代器，再反复调迭代器的 __next__()。
+  - __iter__ 无输入、返回迭代器（生成器返回 self；容器返回新迭代器）。
+  - __next__ 无输入、返回下一个值；耗尽时抛 StopIteration。
+  - StopIteration 是"结束信号"不是错误，for 会捕获它跳出。
+  - 生成器自动实现 __iter__/__next__，用户不用手写。
+  - 自定义容器手写 __iter__（返回迭代器实例）和迭代器的 __next__。
+
+* for 的脱糖
+  for x in obj: body end
+  →
+  it <- obj.__iter__()
+  while true:
+      try:
+          x <- it.__next__()
+      except StopIteration:
+          break
+      end
+      body
+  end
+
+* 约束
+  - 内建 list/dict/tuple/str/buffer 都实现 __iter__/__next__（内部实现）。
+  - StopIteration 是内建异常名，可被 except 捕获。
+  - 自定义类没有 __iter__ 时，for 抛 TypeError（不可迭代）。
+
 ================================================================
 六、 面向对象 (类)
 ================================================================
@@ -366,6 +433,10 @@ end
   a(b)     →  a.__call__(b)
   str(a)   →  a.__str__()
 
+* 迭代协议
+  for x in a  →  a.__iter__() 然后反复 a.__next__()
+  StopIteration  → 迭代结束信号（不是错误，for 会捕获）
+
 * 上下文管理
   with a:  →  a.__enter__() / a.__leave__(exc_type, exc_value)
 
@@ -416,10 +487,16 @@ end
     它把文本记在实例上，类没定义 __str__ 时 str(实例) 就用这段文本。
 
 * 下标越界/缺 key/不可下标（解释器与 AOT 一致）
-  - list/tuple/str 越界 → IndexError
+  - list/tuple/str/buffer 越界 → IndexError
   - list 赋值越界     → IndexError
   - dict 缺 key       → KeyError（消息带 key）
   - 对不可下标对象取下标 / 下标赋值 → TypeError
+
+* 内建异常
+  Exception / ValueError / TypeError / IndexError / KeyError /
+  ZeroDivisionError / RuntimeError / NameError / AttributeError /
+  ConstChangingError / SyntaxError / DllNotFoundError / OSError /
+  StopIteration
 
 ================================================================
 九、 导入模块 (Import)
@@ -751,13 +828,14 @@ end
   str.format(*args) -> str     (可选)
 
 6. 内存与资源
+  new_buffer(int n) -> buffer 新建 n 字节缓冲区
   free(any) -> null           释放，值置 null
   clone(any) -> any           深拷贝 (可选)
 
 7. 异常
   Exception(str msg = "")
   ValueError / TypeError / IndexError / KeyError / ZeroDivisionError /
-  RuntimeError / NameError / DllNotFoundError
+  RuntimeError / NameError / DllNotFoundError / StopIteration
 
 8. 代码对象
   code(str) -> code
@@ -785,7 +863,7 @@ end
 
 * 语义
   - struct 是值类型，字段按声明顺序布局，对齐规则同 C。
-  - 字段类型: bool / i32 / i64 / int / float / double / str / cstr / ptr / 嵌套 struct。
+  - 字段类型: bool / i32 / i64 / int / float / double / str / cstr / wstr / ptr / 嵌套 struct。
   - 在 ECL 里用 dict 表示: {"x": 0, "y": 0}。
   - struct 实例可作为普通变量类型使用，也可作为 dll_import 的函数签名类型。
 
@@ -803,7 +881,7 @@ end
 
 * 布局
   - bool / i32 → 4 字节
-  - i64 / int / str / cstr / ptr / double → 8 字节
+  - i64 / int / str / cstr / wstr / ptr / double → 8 字节
   - float → 4 字节
   - 嵌套 struct 按内层大小对齐
 
@@ -990,3 +1068,11 @@ python main.py compile test.ecl --target dll    # 生成 .dll
     - 推荐空格缩进（4 个），但不强制。
     - 推论: 代码可以压成一行（缩进可删、end 可贴行尾），
       分号中间当换行、末尾忽略。代码生成器不需要维护缩进层级。
+
+18. 数字字面量标记与隐式乘法:
+    - \ 是数字字面量的标记字符：\x (十六进制) \b (二进制) \o (八进制)
+      \e (科学计数法) \d (double)。
+    - 数字后紧跟标识符 → 隐式乘法: 2x → 2 * x；2x2 → 2 * x2。
+    - e/d/x 单独出现是标识符（2e10 → 2 * e10，2d → 2 * d）。
+    - 旧写法 0xFF / 0b101 / 0o111 / 2e10 / 3.14d 不再有效或语义变更。
+    - 字符串里的 \ 仍是转义字符（\n \t \\ \" 等），和数字上下文分开。

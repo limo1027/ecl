@@ -34,6 +34,7 @@ KEYWORD_DOC = {
     # 函数
     "def":   "定义函数。带 ':' 是函数体（需 end）；带 '->' 无 ':' 是 dll_import 声明；单行函数 f(x) -> int <- expr 自动 return。",
     "return": "返回。无值/none 返回 none；return null 或 unknown 是错误。",
+    "yield": "生成器挂起并产出值：函数体含 yield 时调用返回 generator，需用 for/list() 迭代。",
     "global": "访问全局变量：global.x",
     "last":  "访问上层（闭包）变量：last.x",
     "self":  "当前实例，隐式可用，不占参数位置。",
@@ -76,6 +77,9 @@ TYPES = {
     "str":    "字符串，长度任意",
     "cstr":   "C 风格字符串（char*，dll_import 用）",
     "ptr":    "裸指针（void*，dll_import 用）",
+    "wstr":   "宽字符串字面量 w\"...\" 的类型",
+    "buffer": "裸字节缓冲区，new_buffer(n) 创建，支持下标读写",
+    "generator": "生成器实例：__iter__ 返回自己，__next__ 逐个产出，耗尽抛 StopIteration",
     "none":   "显式空值",
     "null":   "空指针（不能作为右值）",
     "unknown": "未定义值（不能作为右值）",
@@ -119,6 +123,8 @@ BUILTIN_FUNCS = {
     "id":    "id(any) -> int 对象身份",
     "hash":  "hash(any) -> int 哈希值",
     "exit":  "exit(int code = 0) -> never 退出程序",
+    "new_buffer": "new_buffer(int n) -> buffer 新建 n 字节缓冲区",
+    "sizeof": "sizeof(any) -> int 缓冲区/结构体的字节大小",
     "Exception": "Exception(str msg = \"\") 基础异常",
     "ValueError": "值错误异常",
     "TypeError": "类型错误异常",
@@ -127,7 +133,12 @@ BUILTIN_FUNCS = {
     "ZeroDivisionError": "除零异常",
     "RuntimeError": "运行时异常",
     "NameError": "名字未定义异常",
+    "AttributeError": "属性不存在异常",
+    "ConstChangingError": "修改常量异常",
+    "SyntaxError": "语法错误异常",
     "DllNotFoundError": "DLL 加载失败异常",
+    "OSError": "系统/IO 错误异常",
+    "StopIteration": "迭代结束信号：for 会捕获它跳出循环",
 }
 COMPLETION_KEYWORDS = list(KEYWORD_DOC.keys())
 COMPLETION_TYPES = list(TYPES.keys())

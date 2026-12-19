@@ -11,9 +11,9 @@ from class_and_vars import (
     # 表达式
     Binary, Unary, Call, Literal, WStr, TupleExpr, ListExpr, DictExpr,
     RangeExpr, IfExpr, Attribute, Subscript, IsCheck, AddressOf,
-    Variable, Starred, CodeLiteral,
+    Variable, Starred, CodeLiteral, YieldExpr,
     # 值
-    NULL, UNKNOWN, I64
+    NULL, UNKNOWN, I64, contains_yield
 )
 from struct_layout import compute_layouts
 import copy
@@ -47,7 +47,8 @@ class Compiler:
     EXC_BASE_NAMES = {
         'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
         'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
-        'ConstChangingError', 'SyntaxError', 'DllNotFoundError',
+        'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',
+        'StopIteration',
     }
 
     # AOT 后端（asm.py）已经支持的指令
@@ -426,9 +427,12 @@ class Compiler:
         for stmt in program.body:
             if isinstance(stmt, FuncDefStmt):
                 self.func_names.add(stmt.name)
+                # 含 yield 的函数调用返回 generator 实例
+                ret_type = ('generator' if contains_yield(stmt.body)
+                            else stmt.return_type)
                 self.func_sigs.setdefault(stmt.name, []).append((
                     [p.get('type') for p in stmt.params],
-                    stmt.return_type,
+                    ret_type,
                 ))
             elif isinstance(stmt, ClassDefStmt):
                 self.known_classes.add(stmt.name)
@@ -882,9 +886,356 @@ class Compiler:
         self.emit('call', t, func, args, kwargs)
         return t
 
+    # ---------- 生成器：降级成「类 + __state 字段 + __next__ 状态分支」 ----------
+
+    @staticmethod
+    def _collect_ir_temps(ops):
+        """收集一段 IR 代码（不含嵌套函数体）里用到的 tN 临时变量名。"""
+        temps = set()
+
+        def walk(arg):
+            if isinstance(arg, str):
+                if re.match(r'^t\d+$', arg):
+                    temps.add(arg)
+            elif isinstance(arg, (list, tuple)):
+                for x in arg:
+                    walk(x)
+            elif isinstance(arg, dict):
+                for v in arg.values():
+                    walk(v)
+
+        for op in ops:
+            if not isinstance(op, tuple) or not op:
+                continue
+            kind = op[0]
+            if kind == 'class':
+                continue
+            skip_idx = set()
+            if kind == 'func':
+                skip_idx = {2}
+            elif kind == 'method_func':
+                skip_idx = {3}
+            for i, arg in enumerate(op):
+                if i == 0 or i in skip_idx:
+                    continue
+                walk(arg)
+        return temps
+
+    @staticmethod
+    def _rename_ir_names(ops, mapping):
+        """把 IR 里 var/store 的变量名按 mapping 改名（用来把方法里的 self 变成 owner）。"""
+        if not mapping:
+            return ops
+        out = []
+        for op in ops:
+            kind = op[0] if isinstance(op, tuple) and op else None
+            if kind == 'var' and len(op) > 2 and op[2] in mapping:
+                out.append(('var', op[1], mapping[op[2]]))
+            elif kind in ('store', 'store_share') and len(op) > 2 \
+                    and op[1] in mapping:
+                out.append((kind, mapping[op[1]], op[2]))
+            elif kind == 'free_var' and len(op) > 2 and op[2] in mapping:
+                out.append(('free_var', op[1], mapping[op[2]]))
+            elif kind == 'ref' and len(op) > 2 and op[1] in mapping:
+                out.append(('ref', mapping[op[1]], op[2]))
+            elif kind == 'func':
+                new = list(op)
+                new[2] = Compiler._rename_ir_names(op[2], mapping)
+                out.append(tuple(new))
+            elif kind == 'method_func':
+                new = list(op)
+                new[3] = Compiler._rename_ir_names(op[3], mapping)
+                out.append(tuple(new))
+            else:
+                out.append(op)
+        return out
+
+    @staticmethod
+    def _neutralize_try_across_yield(ops):
+        """生成器状态机里不能把 try/end_try 的 setjmp 帧跨 yield 留在栈上。
+
+        对「内部含 yield 的 try 区间」：丢弃 try（不压运行时异常帧），
+        把 end_try 改成普通 goto normal_label（正常路径照常走 else/finally）。
+        不跨 yield 的 try/except 保持原样。
+        """
+        active = []
+        skip_try = set()
+        end_map = {}
+        for i, op in enumerate(ops):
+            if not isinstance(op, tuple) or not op:
+                continue
+            kind = op[0]
+            if kind == 'try':
+                active.append({'start': i, 'yield': False})
+            elif kind == 'yield':
+                for a in active:
+                    a['yield'] = True
+            elif kind == 'end_try':
+                if active:
+                    a = active.pop()
+                    if a['yield']:
+                        skip_try.add(a['start'])
+                        end_map[i] = op[1]  # normal_label
+        if not skip_try and not end_map:
+            return ops
+        out = []
+        for i, op in enumerate(ops):
+            if i in skip_try:
+                continue
+            if i in end_map:
+                out.append(('goto', end_map[i]))
+            else:
+                out.append(op)
+        return out
+
+    def _generator_wrapper_code(self, helper_name, clean_params, is_method):
+        """生成调用内部生成器类的包装函数/方法体。"""
+        code = []
+        cls_t = self.new_temp('any')
+        code.append(('var', cls_t, helper_name))
+        args = []
+        if is_method:
+            # 方法体里的 self 是外层类的实例，要一起带进生成器对象
+            owner_t = self.new_temp('any')
+            code.append(('var', owner_t, 'self'))
+            args.append(owner_t)
+        for p in clean_params:
+            arg_t = self.new_temp(p.get('type'))
+            code.append(('var', arg_t, p['name']))
+            args.append(arg_t)
+        res_t = self.new_temp('generator')
+        code.append(('call', res_t, cls_t, args, {}))
+        code.append(('return', res_t))
+        code.append(('halt',))
+        return code
+
+    def _build_generator_machine(self, stmt, is_method=False, base_names=()):
+        """把生成器函数体降级成一个内部类：
+
+        class __ecl_gen_name_N:
+            __state 字段：0=入口，1..n=第 n 个 yield 之后，-1=耗尽
+            __gv_* 字段：原函数的局部变量/参数（挂起时保存）
+            __gt_* 字段：IR 临时变量（yield 表达式中间值，挂起时保存）
+            __init__ 初始化字段；__iter__ 返回 self；__next__ 状态机
+        返回 (helper_class_name, clean_params, defaults)。
+        """
+        root = self._root()
+        root.gen_counter = getattr(root, 'gen_counter', 0) + 1
+        helper_name = f"__ecl_gen_{stmt.name}_{root.gen_counter}"
+        clean_params, defaults = self._clean_params(stmt)
+
+        # 1) 先把原函数体按正常函数/方法编译成 IR（含 yield 指令）
+        sub = Compiler(parent=self)
+        captured = set()
+        self._collect_last_attrs(stmt.body, captured)
+        capture_map = {n: f"__cap_{helper_name}_{n}" for n in captured}
+        sub.last_name_map = dict(self.force_globals)
+        sub.force_globals = capture_map
+        owner_local = (f'__ecl_owner_{root.gen_counter}'
+                       if is_method else None)
+        if is_method:
+            sub.var_types['self'] = None
+            sub.bound_names.add('self')
+            sub.base_names = set(base_names)
+            for base in base_names:
+                sub.bound_names.add(base)
+        for p in stmt.params:
+            if p.get('type'):
+                sub.var_types[p['name']] = p['type']
+            sub.bound_names.add(p['name'])
+            if p['name'] in captured and self.aot_mode:
+                t = sub.new_temp(p.get('type'))
+                sub.emit('var', t, p['name'])
+                sub.emit('global_set', capture_map[p['name']], t)
+        if stmt.varargs:
+            sub.var_types[stmt.varargs] = 'list'
+            sub.bound_names.add(stmt.varargs)
+        if stmt.kwargs:
+            sub.var_types[stmt.kwargs] = 'dict'
+            sub.bound_names.add(stmt.kwargs)
+        sub.compile_block(stmt.body)
+        sub.emit('return_none')
+        body_code = sub.code
+        if owner_local:
+            body_code = self._rename_ir_names(body_code, {'self': owner_local})
+        body_code = self._neutralize_try_across_yield(body_code)
+
+        # 2) 需要跨 yield 保存的名字：参数 + 局部变量 + 临时变量
+        local_names = {p['name'] for p in stmt.params}
+        if stmt.varargs:
+            local_names.add(stmt.varargs)
+        if stmt.kwargs:
+            local_names.add(stmt.kwargs)
+        if owner_local:
+            local_names.add(owner_local)
+        for op in body_code:
+            if not isinstance(op, tuple) or not op:
+                continue
+            if op[0] in ('store', 'store_share') and len(op) > 1:
+                local_names.add(op[1])
+            elif op[0] == 'free_var' and len(op) > 2:
+                local_names.add(op[2])
+            elif op[0] == 'ref' and len(op) > 1:
+                local_names.add(op[1])
+        temp_names = sorted(self._collect_ir_temps(body_code))
+
+        # 3) 给每个 yield 分配恢复状态：yield -> (state_id, resume_label)
+        yield_info = {}
+        state_count = 0
+        for idx, op in enumerate(body_code):
+            if isinstance(op, tuple) and op and op[0] == 'yield':
+                state_count += 1
+                yield_info[idx] = (state_count, self.new_label())
+        state0_label = self.new_label()
+        exhausted_label = self.new_label()
+        state_labels = {0: state0_label}
+        for sid, resume_label in yield_info.values():
+            state_labels[sid] = resume_label
+
+        # 4) 拼 __next__ 状态机体
+        next_code = []
+        self_t = self.new_temp('any')
+        state_t = self.new_temp('any')
+        next_code.append(('var', self_t, 'self'))
+        # 进入任意状态前：把上次挂起保存的局部变量/临时变量恢复回来
+        for name in sorted(local_names):
+            load_t = self.new_temp('any')
+            next_code.append(('get_attr', load_t, self_t, f'__gv_{name}'))
+            # 恢复挂起值必须共享引用（不能深拷贝，否则实例/列表跨 yield 丢失身份）
+            next_code.append(('store_share', name, load_t))
+        for tname in temp_names:
+            next_code.append(('get_attr', tname, self_t, f'__gt_{tname}'))
+        next_code.append(('get_attr', state_t, self_t, '__gs'))
+        for sid in range(0, state_count + 1):
+            c_t = self.new_temp('int')
+            cmp_t = self.new_temp('bool')
+            next_code.append(('const', c_t, sid))
+            next_code.append(('eq', cmp_t, state_t, c_t))
+            next_code.append(('if_goto', cmp_t, state_labels[sid]))
+        next_code.append(('goto', exhausted_label))
+        next_code.append(('label', state0_label))
+
+        def emit_persist():
+            for name in sorted(local_names):
+                t = self.new_temp('any')
+                next_code.append(('var', t, name))
+                next_code.append(('set_attr', self_t, f'__gv_{name}', t))
+            for tname in temp_names:
+                next_code.append(('set_attr', self_t, f'__gt_{tname}', tname))
+
+        for idx, op in enumerate(body_code):
+            if not isinstance(op, tuple) or not op:
+                next_code.append(op)
+                continue
+            kind = op[0]
+            if kind == 'yield':
+                _, dest, src = op
+                if src is None:
+                    src_t = self.new_temp('none')
+                    next_code.append(('const', src_t, None))
+                else:
+                    src_t = src
+                if dest:
+                    # yield 表达式本身的值：暂不支持 send，恢复后得到 none
+                    next_code.append(('const', dest, None))
+                sid, resume_label = yield_info[idx]
+                c_t = self.new_temp('int')
+                next_code.append(('const', c_t, sid))
+                next_code.append(('set_attr', self_t, '__gs', c_t))
+                emit_persist()
+                next_code.append(('return', src_t))
+                next_code.append(('label', resume_label))
+            elif kind in ('return', 'return_none', 'return_null'):
+                c_t = self.new_temp('int')
+                next_code.append(('const', c_t, -1))
+                next_code.append(('set_attr', self_t, '__gs', c_t))
+                next_code.append(('goto', exhausted_label))
+            elif kind == 'halt':
+                next_code.append(('goto', exhausted_label))
+            else:
+                next_code.append(op)
+        # 耗尽/return 分支：状态置 -1 后抛 StopIteration
+        next_code.append(('label', exhausted_label))
+        exc_t = self.new_temp('any')
+        next_code.append(('var', exc_t, 'StopIteration'))
+        next_code.append(('raise', exc_t))
+        next_code.append(('halt',))
+
+        # 5) __init__：参数写入字段，局部/状态/临时变量初始化
+        value_params = []
+        if is_method:
+            value_params.append({'name': owner_local, 'type': None,
+                                 'default': False})
+        for p in clean_params:
+            if p.get('varargs'):
+                value_params.append({'name': p['name'], 'type': 'list',
+                                     'default': False})
+            elif p.get('kwargs'):
+                value_params.append({'name': p['name'], 'type': 'dict',
+                                     'default': False})
+            else:
+                value_params.append({'name': p['name'], 'type': p.get('type'),
+                                     'default': False})
+        init_params = [{'name': 'self', 'type': None, 'default': False}]
+        init_params += value_params
+        init_code = []
+        init_self = self.new_temp('any')
+        init_code.append(('var', init_self, 'self'))
+        param_names = set()
+        for p in value_params:
+            pname = p['name']
+            param_names.add(pname)
+            t = self.new_temp(p.get('type'))
+            init_code.append(('var', t, pname))
+            init_code.append(('set_attr', init_self, f'__gv_{pname}', t))
+        none_t = self.new_temp('none')
+        init_code.append(('const', none_t, None))
+        for name in sorted(local_names):
+            if name not in param_names:
+                init_code.append(('set_attr', init_self, f'__gv_{name}', none_t))
+        zero_t = self.new_temp('int')
+        init_code.append(('const', zero_t, 0))
+        init_code.append(('set_attr', init_self, '__gs', zero_t))
+        for tname in temp_names:
+            init_code.append(('set_attr', init_self, f'__gt_{tname}', none_t))
+        init_code.append(('return_none',))
+        init_code.append(('halt',))
+
+        # 6) __iter__ / 标记方法
+        iter_t = self.new_temp('any')
+        iter_code = [('var', iter_t, 'self'), ('return', iter_t), ('halt',)]
+        marker_t = self.new_temp('bool')
+        marker_code = [
+            ('const', marker_t, True), ('return', marker_t), ('halt',),
+        ]
+        self_param = [{'name': 'self', 'type': None, 'default': False}]
+        helper_methods = {
+            '__init__': (init_code, init_params, None, None, 'none', {}),
+            '__iter__': (iter_code, self_param, None, None, 'any', {}),
+            '__next__': (next_code, self_param, None, None, 'any', {}),
+            '__generator__': (marker_code, self_param, None, None, 'bool', {}),
+        }
+        # 先把方法体作为 method_func 发出去（asm 需要它生成函数），再发 class
+        for mname, minfo in helper_methods.items():
+            code, params, varargs, kwargs, ret, mdefs = minfo
+            self.emit('method_func', helper_name, mname, code, params,
+                      varargs, kwargs, ret, mdefs)
+        self.emit('class', helper_name, [], helper_methods)
+        return helper_name, clean_params, defaults
+
     def compile_func_def(self, stmt):
         if stmt.is_generic:
             raise CompileError("泛型函数只能在顶层定义", stmt)
+        is_generator = contains_yield(stmt.body)
+        if is_generator:
+            self.func_names.add(stmt.name)
+            helper_name, clean_params, defaults = \
+                self._build_generator_machine(stmt, is_method=False)
+            wrapper_code = self._generator_wrapper_code(
+                helper_name, clean_params, is_method=False)
+            self.emit('func', stmt.name, wrapper_code, clean_params,
+                      stmt.varargs, stmt.kwargs, 'generator', defaults)
+            return
         self.func_names.add(stmt.name)
         captured = set()
         self._collect_last_attrs(stmt.body, captured)
@@ -909,7 +1260,7 @@ class Compiler:
 
         # int 特化会生成独立 ABI 的函数，导致 *args/**kwargs/变量调用取不到
         # 函数值；AOT 以行为一致优先，关闭特化。
-        is_int_func = self._is_int_func(stmt)
+        is_int_func = (not is_generator) and self._is_int_func(stmt)
         if is_int_func:
             sub.int_mode = True
             sub._int_func_name = stmt.name
@@ -938,8 +1289,9 @@ class Compiler:
         sub.emit('return_none')
         sub.emit('halt')
         clean_params, defaults = self._clean_params(stmt)
+        ret_type = 'generator' if is_generator else stmt.return_type
         self.emit('func', stmt.name, sub.code, clean_params,
-                  stmt.varargs, stmt.kwargs, stmt.return_type, defaults)
+                  stmt.varargs, stmt.kwargs, ret_type, defaults)
 
     def _is_int_func(self, stmt):
         if stmt.varargs or stmt.kwargs:
@@ -1030,6 +1382,24 @@ class Compiler:
         class_defs = [s for s in stmt.body if isinstance(s, DefineStmt)]
         for s in stmt.body:
             if isinstance(s, FuncDefStmt):
+                is_gen = contains_yield(s.body)
+                method_params = [
+                    {'name': 'self', 'type': None, 'default': False}]
+                if is_gen:
+                    # 生成器方法：内部 helper 类保存状态，方法本身只负责造
+                    # 生成器实例（owner 一起带进去）
+                    helper_name, clean_params, defaults = \
+                        self._build_generator_machine(
+                            s, is_method=True, base_names=stmt.bases)
+                    wrapper_code = self._generator_wrapper_code(
+                        helper_name, clean_params, is_method=True)
+                    all_params = method_params + clean_params
+                    methods[s.name] = (wrapper_code, all_params, s.varargs,
+                                       s.kwargs, 'generator', defaults)
+                    self.emit('method_func', stmt.name, s.name, wrapper_code,
+                              all_params, s.varargs, s.kwargs, 'generator',
+                              defaults)
+                    continue
                 sub = Compiler(parent=self)
                 # ★ 方法参数前插入 self（default 用 False，和 _clean_params 语义一致）
                 method_params = [
@@ -1070,10 +1440,11 @@ class Compiler:
                 sub.emit('halt')
                 clean_params, defaults = self._clean_params(s)
                 all_params = method_params + clean_params
+                mret = 'generator' if is_gen else s.return_type
                 methods[s.name] = (sub.code, all_params, s.varargs,
-                                   s.kwargs, s.return_type, defaults)
+                                   s.kwargs, mret, defaults)
                 self.emit('method_func', stmt.name, s.name, sub.code,
-                          all_params, s.varargs, s.kwargs, s.return_type, defaults)
+                          all_params, s.varargs, s.kwargs, mret, defaults)
         if class_defs:
             sub = Compiler(parent=self)
             sub.var_types['self'] = None
@@ -1196,35 +1567,21 @@ class Compiler:
             self.emit_label(end)
 
         else:
+            # 按迭代协议脱糖（解释器/AOT 共用同一份 IR）：
+            #   it <- obj.__iter__()
+            #   while true: x <- it.__next__() / 耗尽: break
             iterable_src = self.compile_expr(stmt.iterable)
-            it_type = self.get_type(iterable_src)
-            if it_type not in ('list', 'tuple'):
-                list_src = self.new_temp('list')
-                self.emit('iter_list', list_src, iterable_src)
-                iterable_src = list_src
-            idx_tmp = self.new_temp('int')
-            self.emit('const', idx_tmp, 0)
+            it_tmp = self.new_temp('any')
+            self.emit('iter', it_tmp, iterable_src)
             self.emit_label(start)
-            len_tmp = self.new_temp()
-            self.emit('var', len_tmp, 'len')
-            len_result = self.new_temp('int')
-            self.emit('call', len_result, len_tmp, [iterable_src], {})
-            cmp_tmp = self.new_temp('bool')
-            self.emit('lt', cmp_tmp, idx_tmp, len_result)
-            self.emit('if_not_goto', cmp_tmp, end)
-            item_tmp = self.new_temp()
-            self.emit('get_item', item_tmp, iterable_src, idx_tmp)
+            item_tmp = self.new_temp('any')
+            self.emit('iter_next', item_tmp, it_tmp, end)
             self.emit('store', stmt.variable, item_tmp)
             vt = self.get_type(item_tmp)
             if vt:
                 self.var_types[stmt.variable] = vt
             self.compile_block(stmt.body)
             self.emit_label(continue_label)
-            one = self.new_temp('int')
-            self.emit('const', one, 1)
-            next_tmp = self.new_temp('int')
-            self.emit('add', next_tmp, idx_tmp, one)
-            self.emit('assign', idx_tmp, next_tmp)
             self.emit('goto', start)
             self.emit_label(end)
 
@@ -1839,6 +2196,14 @@ class Compiler:
                 return self.compile_external_asm(expr)
             return self.compile_expr(expr.desugar())
 
+        if isinstance(expr, YieldExpr):
+            # yield 是表达式：挂起并产出值，表达式本身的值是 none（暂不支持 send）
+            src = self.compile_expr(expr.value) if expr.value is not None \
+                else None
+            t = self.new_temp('any')
+            self.emit('yield', t, src)
+            return t
+
         if isinstance(expr, Literal):
             v = expr.value
             t = self.new_temp(self._infer_literal_type(v))
@@ -2296,6 +2661,10 @@ class Compiler:
         if isinstance(expr, ExternalExec):
             raise CompileError(
                 "int_mode 不支持 @@ 外部语言执行", expr)
+
+        if isinstance(expr, YieldExpr):
+            raise CompileError(
+                "int_mode 不支持 yield（生成器不能做 int 特化）", expr)
 
         if isinstance(expr, Literal):
             if isinstance(expr.value, bool):

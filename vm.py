@@ -1,4 +1,4 @@
-from errors import EclException, LexerError, ReturnSignal
+from errors import EclException, LexerError, ReturnSignal, YieldSignal
 from class_and_vars import (NULL, UNKNOWN, Cell, EclInstance, Program,
                             EclFunction, EclClass, EclOverload, BaseProxy,
                             ScopeView, I64, EclStruct)
@@ -69,7 +69,11 @@ class CodeObject:
         code, exception_table = compiler.compile_program(Program(stmts), '.')
         vm = VM(code, exception_table, code_globals,
                 self.interpreter, parent_scope=parent_scope)
-        vm.run()
+        try:
+            vm.run()
+        except YieldSignal:
+            self.interpreter.error(
+                "yield 只能在函数体里使用", None, 'SyntaxError')
         new_cells = {k: v for k, v in code_globals.items()
                      if k not in parent_scope
                      and k not in self.interpreter.globals}
@@ -152,6 +156,8 @@ class VM:
                 self.pc += 1
                 self.exec_op(op)
             except ReturnSignal:
+                raise
+            except YieldSignal:
                 raise
             except EclException as e:
                 # 运行时错误补行列号（构造异常时可能还不知道位置）
@@ -297,10 +303,10 @@ class VM:
         elif kind == 'var':
             _, dest, name = op
             self.temps[dest] = self.get_var(name)
-        elif kind == 'store':
+        elif kind in ('store', 'store_share'):
             _, name, src = op
             value = self.temps[src]
-            if isinstance(value, EclStruct):
+            if isinstance(value, EclStruct) and kind == 'store':
                 value = value.clone()
             self.set_var(name, value)
         elif kind == 'ref':
@@ -469,6 +475,28 @@ class VM:
                 self.interpreter.error(
                     f"{self.interpreter._builtin_type(val)} 不可迭代",
                     None, 'TypeError')
+        elif kind == 'iter':
+            # 迭代协议：obj.__iter__()
+            _, dest, src = op
+            self.temps[dest] = self.interpreter.get_iter(self.temps[src])
+        elif kind == 'iter_next':
+            # 迭代协议：x <- it.__next__()；StopIteration 跳到循环末尾
+            _, dest, src, end_label = op
+            try:
+                self.temps[dest] = self.interpreter.iter_next(self.temps[src])
+            except EclException as e:
+                if e.exc_type == 'StopIteration':
+                    self._jump(end_label)
+                    return
+                raise
+        elif kind == 'yield':
+            # 挂起生成器：把值交给调用方，恢复时从下一条指令继续。
+            # yield 表达式本身的值是调用方 send 的值（暂不支持 send → none）。
+            _, dest, src = op
+            value = self.temps[src] if src is not None else None
+            if dest:
+                self.temps[dest] = None
+            raise YieldSignal(value)
         elif kind == 'list_append':
             _, dest, src = op
             self.temps[dest].append(self.temps[src])

@@ -7,18 +7,14 @@ from decimal import Decimal, InvalidOperation
 from class_and_vars import (
     EclInstance, EclClass, EclFunction, EclOverload, Cell, NULL, UNKNOWN,
     BaseProxy, ScopeView, I64, I32, EclBuffer, EclStruct, WStr,
+    EclIterator,
     _NO_MAGIC, MAGIC_METHODS, REVERSE_METHODS,
 )
 from vm import CodeObject, GlobalView, VM
-from errors import EclException, ReturnSignal
-
+from errors import EclException, ReturnSignal, YieldSignal
+from class_and_vars import BUILTIN_EXC_NAMES
 
 # 内建异常类型名（都是 Exception 的子类）：用于 `is Exception` 判定
-BUILTIN_EXC_NAMES = (
-    'Exception', 'ValueError', 'TypeError', 'IndexError', 'KeyError',
-    'ZeroDivisionError', 'RuntimeError', 'NameError', 'AttributeError',
-    'ConstChangingError', 'SyntaxError', 'DllNotFoundError', 'OSError',
-)
 
 
 class Interpreter:
@@ -75,10 +71,7 @@ class Interpreter:
         g['pop'] = Cell(self._builtin_pop)
         g['chr'] = Cell(self._builtin_chr)
         g['ord'] = Cell(self._builtin_ord)
-        for ename in ('Exception', 'ValueError', 'TypeError', 'IndexError',
-                      'KeyError', 'ZeroDivisionError', 'RuntimeError',
-                      'NameError', 'AttributeError', 'ConstChangingError',
-                      'SyntaxError', 'DllNotFoundError'):
+        for ename in BUILTIN_EXC_NAMES:
             g[ename] = Cell(self._make_exception_class(ename))
 
     @staticmethod
@@ -206,9 +199,14 @@ class Interpreter:
             return 'code'
         if isinstance(obj, EclBuffer):
             return 'buffer'
+        if isinstance(obj, EclIterator):
+            return 'iterator'
         if isinstance(obj, EclStruct):
             return obj.type_name
         if isinstance(obj, EclInstance):
+            # 编译器把生成器降级成内部类（带 __generator__ 标记方法）
+            if obj.cls.find_method('__generator__') is not None:
+                return 'generator'
             return obj.cls.name
         if isinstance(obj, EclClass):
             return 'class'
@@ -231,6 +229,63 @@ class Interpreter:
 
     def _builtin_pop(self, iterable):
         return iterable.pop()
+
+    # ---------- 迭代协议 ----------
+
+    def get_iter(self, obj, node=None):
+        """`obj.__iter__()`：拿到迭代器（生成器返回自己）。"""
+        if isinstance(obj, EclIterator):
+            return obj
+        if isinstance(obj, EclInstance):
+            method_stmt = obj.cls.find_method('__iter__')
+            if method_stmt is not None:
+                return self.call_method_ir(method_stmt, obj, [], {})
+            if callable(obj.attrs.get('__iter__')):
+                return obj.attrs['__iter__']()
+            self.error(
+                f"对象 '{obj.cls.name}' 不可迭代（没有 __iter__）",
+                node, 'TypeError')
+        if isinstance(obj, dict):
+            return EclIterator(iter(list(obj.keys())))
+        if isinstance(obj, (list, tuple, str, EclBuffer)):
+            try:
+                return EclIterator(iter(obj))
+            except TypeError:
+                pass
+        self.error(
+            f"{self._builtin_type(obj)} 不可迭代", node, 'TypeError')
+
+    def iter_next(self, it, node=None):
+        """`it.__next__()`：StopIteration 会作为 EclException 抛出。"""
+        method = self.get_attr_opt(it, '__next__')
+        if method is NULL or not callable(method):
+            self.error(
+                f"{self._builtin_type(it)} 不是迭代器（没有 __next__）",
+                node, 'TypeError')
+        return self.call_value(method, [], {})
+
+    def _iterator_next(self, it):
+        try:
+            return next(it)
+        except StopIteration:
+            self.error("迭代器已耗尽", None, 'StopIteration')
+
+    def _iter_values(self, obj):
+        """按 ECL 迭代协议把可迭代对象收集成 Python list（内置函数用）。"""
+        if isinstance(obj, EclInstance):
+            it = self.get_iter(obj)
+            out = []
+            while True:
+                try:
+                    out.append(self.iter_next(it))
+                except EclException as e:
+                    if e.exc_type == 'StopIteration':
+                        break
+                    raise
+            return out
+        if isinstance(obj, dict):
+            return list(obj.keys())
+        return list(obj)
 
     def _builtin_str(self, obj):
         if obj is None:
@@ -341,8 +396,14 @@ class Interpreter:
             return []
         if obj is NULL or obj is UNKNOWN:
             self.error("无法转换 null/unknown 为 list", None, 'TypeError')
+        if isinstance(obj, EclInstance):
+            # 没有 __iter__ 的实例退回旧行为 [obj]
+            if obj.cls.find_method('__iter__') is None \
+                    and not callable(obj.attrs.get('__iter__')):
+                return [obj]
+            return self._iter_values(obj)
         try:
-            return list(obj)
+            return self._iter_values(obj)
         except TypeError:
             return [obj]
 
@@ -353,8 +414,13 @@ class Interpreter:
             self.error("无法转换 null/unknown 为 tuple", None, 'TypeError')
         if isinstance(obj, dict):
             return tuple(obj.keys())
+        if isinstance(obj, EclInstance):
+            if obj.cls.find_method('__iter__') is None \
+                    and not callable(obj.attrs.get('__iter__')):
+                return (obj,)
+            return tuple(self._iter_values(obj))
         try:
-            return tuple(obj)
+            return tuple(self._iter_values(obj))
         except TypeError:
             return (obj,)
 
@@ -385,18 +451,32 @@ class Interpreter:
         return abs(x)
 
     def _builtin_max(self, *args):
-        if len(args) == 1 and isinstance(args[0], (list, tuple)):
-            args = tuple(args[0])
+        if len(args) == 1:
+            seq = args[0]
+            if isinstance(seq, (list, tuple)):
+                args = tuple(seq)
+            elif isinstance(seq, EclInstance):
+                args = tuple(self._iter_values(seq))
+            elif isinstance(seq, (EclIterator, EclBuffer)):
+                args = tuple(self._iter_values(seq))
         return max(args)
 
     def _builtin_min(self, *args):
-        if len(args) == 1 and isinstance(args[0], (list, tuple)):
-            args = tuple(args[0])
+        if len(args) == 1:
+            seq = args[0]
+            if isinstance(seq, (list, tuple)):
+                args = tuple(seq)
+            elif isinstance(seq, EclInstance):
+                args = tuple(self._iter_values(seq))
+            elif isinstance(seq, (EclIterator, EclBuffer)):
+                args = tuple(self._iter_values(seq))
         return min(args)
 
     def _builtin_sum(self, seq):
         if isinstance(seq, dict):
             seq = list(seq.values())
+        elif isinstance(seq, EclInstance):
+            seq = self._iter_values(seq)
         total = 0
         for x in seq:
             total = self.native_binop('add', total, x)
@@ -596,6 +676,10 @@ class Interpreter:
             return isinstance(value, EclBuffer)
         if name == 'wstr':
             return isinstance(value, WStr)
+        if name == 'generator':
+            if isinstance(value, EclInstance):
+                return value.cls.find_method('__generator__') is not None
+            return False
         if isinstance(value, EclStruct):
             return value.type_name == name
         if name == 'function':
@@ -814,6 +898,17 @@ class Interpreter:
             f"不能对 {self._builtin_type(obj)} 取地址", None, 'TypeError')
 
     def get_attr(self, obj, name):
+        # ---------- 生成器 / 迭代器 ----------
+        if isinstance(obj, EclIterator):
+            if name == '__iter__':
+                return lambda: obj
+            if name == '__next__':
+                return lambda: self._iterator_next(obj)
+            if name.startswith('__') and name.endswith('__'):
+                return NULL
+            self.error(
+                f"iterator 没有属性 '{name}'", None, 'AttributeError')
+
         # ---------- CodeObject ----------
         if isinstance(obj, CodeObject):
             if name == 'run':
@@ -899,6 +994,10 @@ class Interpreter:
             return lambda: list(obj.values())
         if isinstance(obj, tuple) and name == 'get':
             return lambda i: obj[int(i)]
+        # 内建容器实现迭代协议：__iter__ 返回迭代器（dict 迭代键）
+        if name == '__iter__' and isinstance(
+                obj, (list, dict, tuple, str, EclBuffer)):
+            return lambda: self.get_iter(obj)
         if name in DIV_MAP:
             try:
                 return getattr(obj, DIV_MAP[name])
@@ -1154,6 +1253,9 @@ class Interpreter:
             vm.run()
         except ReturnSignal:
             pass
+        except YieldSignal:
+            # 顶层/code 字符串里的 yield 没有被生成器包装
+            self.error("yield 只能在函数体里使用", None, 'SyntaxError')
         return None
 
     def run_ops(self, code, exception_table=None, scope=None):
@@ -1173,6 +1275,8 @@ class Interpreter:
             vm.run()
         except ReturnSignal as r:
             return r.value
+        except YieldSignal:
+            self.error("yield 只能在函数体里使用", None, 'SyntaxError')
         return None
 
     # ============================================================

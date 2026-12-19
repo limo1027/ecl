@@ -74,3 +74,9 @@ class ConstChangingError(EclException):
 class ReturnSignal(Exception):
     def __init__(self, value):
         self.value = value
+
+
+class YieldSignal(Exception):
+    """生成器 yield 挂起信号：VM 停在 yield 指令后，恢复时从下一条继续。"""
+    def __init__(self, value):
+        self.value = value

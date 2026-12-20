@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -12,17 +12,14 @@
             --text: #1d1d1f;
             --text-secondary: #86868b;
             --border: #d2d2d7;
-            
-            /* Mac 终端深色背景和圆点颜色 */
+            --accent: #0071e3;
             --term-bg: #1e1e1e;
             --term-text: #d4d4d4;
             --dot-red: #ff5f56;
             --dot-yellow: #ffbd2e;
             --dot-green: #27c93f;
         }
-        * {
-            box-sizing: border-box;
-        }
+        * { box-sizing: border-box; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
             background-color: var(--bg);
@@ -37,13 +34,9 @@
             margin: 0 auto;
             padding: 80px 24px;
         }
-        header {
-            text-align: center;
-            margin-bottom: 80px;
-        }
+        header { text-align: center; margin-bottom: 80px; }
         .app-icon {
-            width: 120px;
-            height: 120px;
+            width: 120px; height: 120px;
             border-radius: 28px;
             box-shadow: 0 10px 30px rgba(0,0,0,0.08), 0 2px 8px rgba(0,0,0,0.04);
             margin-bottom: 24px;
@@ -51,24 +44,19 @@
             background: #ffffff;
         }
         h1 {
-            font-size: 3.5rem;
-            font-weight: 700;
+            font-size: 3.5rem; font-weight: 700;
             letter-spacing: -0.02em;
             margin: 0 0 12px 0;
-            color: var(--text);
         }
         .tagline {
-            font-size: 1.5rem;
-            font-weight: 400;
+            font-size: 1.5rem; font-weight: 400;
             color: var(--text-secondary);
             letter-spacing: -0.01em;
         }
         .badges {
             margin-top: 28px;
-            display: flex;
-            justify-content: center;
-            flex-wrap: wrap;
-            gap: 10px;
+            display: flex; justify-content: center;
+            flex-wrap: wrap; gap: 10px;
         }
         .badge {
             display: inline-block;
@@ -81,18 +69,12 @@
             font-weight: 500;
             box-shadow: 0 1px 3px rgba(0,0,0,0.02);
         }
-        .badge span {
-            color: var(--text);
-            font-weight: 600;
-        }
+        .badge span { color: var(--text); font-weight: 600; }
 
         .section-title {
-            font-size: 2rem;
-            font-weight: 700;
+            font-size: 2rem; font-weight: 700;
             letter-spacing: -0.02em;
-            margin-top: 80px;
-            margin-bottom: 16px;
-            color: var(--text);
+            margin-top: 80px; margin-bottom: 16px;
         }
         .section-desc {
             color: var(--text-secondary);
@@ -112,11 +94,8 @@
             box-shadow: 0 4px 12px rgba(0,0,0,0.02);
         }
         .feature h3 {
-            margin-top: 0;
-            margin-bottom: 8px;
-            font-size: 1.2rem;
-            font-weight: 600;
-            color: var(--text);
+            margin-top: 0; margin-bottom: 8px;
+            font-size: 1.2rem; font-weight: 600;
             letter-spacing: -0.01em;
         }
         .feature p {
@@ -125,13 +104,40 @@
             color: var(--text-secondary);
         }
 
-        /* --- Mac 终端窗口样式 --- */
+        /* 亮点条 */
+        .highlights {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+            margin: 32px 0;
+        }
+        .highlight {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 20px;
+            text-align: center;
+        }
+        .highlight .num {
+            font-size: 1.8rem; font-weight: 700;
+            color: var(--accent);
+            letter-spacing: -0.02em;
+        }
+        .highlight .label {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin-top: 4px;
+        }
+
         .code-header {
-            font-size: 1.1rem;
-            font-weight: 600;
+            font-size: 1.1rem; font-weight: 600;
             margin: 40px 0 12px 0;
-            color: var(--text);
             letter-spacing: -0.01em;
+        }
+        .code-note {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin: -4px 0 12px 0;
         }
         .window-frame {
             background: var(--term-bg);
@@ -142,26 +148,17 @@
         .window-titlebar {
             background: #282828;
             padding: 12px 16px;
-            display: flex;
-            align-items: center;
+            display: flex; align-items: center;
             border-bottom: 1px solid #111;
         }
-        .window-dots {
-            display: flex;
-            gap: 8px;
-        }
-        .dot {
-            width: 12px;
-            height: 12px;
-            border-radius: 50%;
-        }
+        .window-dots { display: flex; gap: 8px; }
+        .dot { width: 12px; height: 12px; border-radius: 50%; }
         .dot.red { background: var(--dot-red); }
         .dot.yellow { background: var(--dot-yellow); }
         .dot.green { background: var(--dot-green); }
-        
+
         .window-frame pre {
-            margin: 0;
-            padding: 24px;
+            margin: 0; padding: 24px;
             overflow-x: auto;
             font-family: "SF Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
         }
@@ -178,6 +175,67 @@
             font-family: "SF Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
             font-size: 0.9em;
         }
+
+        /* 语法对照表 */
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            overflow: hidden;
+            font-size: 0.9rem;
+        }
+        th, td {
+            text-align: left;
+            padding: 14px 18px;
+            border-bottom: 1px solid var(--border);
+        }
+        th {
+            background: #fafafa;
+            font-weight: 600;
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        tr:last-child td { border-bottom: none; }
+        td code {
+            font-family: "SF Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+            font-size: 0.85em;
+            background: rgba(0,0,0,0.05);
+            padding: 1px 5px;
+            border-radius: 4px;
+        }
+
+        /* 路线图 */
+        .roadmap {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        .roadmap-col h4 {
+            font-size: 1rem;
+            margin: 0 0 12px 0;
+            display: flex; align-items: center; gap: 8px;
+        }
+        .roadmap-col ul {
+            margin: 0; padding-left: 18px;
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+        }
+        .roadmap-col li { margin-bottom: 8px; }
+        .pill {
+            font-size: 0.7rem;
+            padding: 2px 8px;
+            border-radius: 10px;
+            background: #e8f4ff;
+            color: var(--accent);
+            font-weight: 600;
+        }
+        .pill.done { background: #e8f8ee; color: #1a7f37; }
+        .pill.wip { background: #fff4e5; color: #b26a00; }
+
         footer {
             text-align: center;
             margin-top: 100px;
@@ -186,6 +244,11 @@
             color: var(--text-secondary);
             font-size: 0.85rem;
         }
+        @media (max-width: 640px) {
+            .features, .roadmap { grid-template-columns: 1fr; }
+            .highlights { grid-template-columns: 1fr; }
+            h1 { font-size: 2.5rem; }
+        }
     </style>
 </head>
 <body>
@@ -193,39 +256,64 @@
         <header>
             <img src="icon.png" alt="ECL Icon" class="app-icon">
             <h1>ECL</h1>
-            <div class="tagline">Simple, Compatible, Ultimate — Easy Coding Language</div>
+            <div class="tagline">简单, 兼容, 极致 —— Easy Control Language</div>
             <div class="badges">
-                <div class="badge"><span>Native</span> AOT compilation</div>
-                <div class="badge"><span>No</span> CRT dependency</div>
-                <div class="badge"><span>13KB</span> minimal EXE</div>
-                <div class="badge"><span>100%</span> open-source toolchain</div>
+                <div class="badge"><span>0.2.3</span> 当前版本</div>
+                <div class="badge"><span>原生</span> AOT 编译</div>
+                <div class="badge"><span>无</span> CRT 依赖</div>
+                <div class="badge"><span>35.0 KB</span> 极简 EXE</div>
+                <div class="badge"><span>100%</span> 开源工具链</div>
             </div>
         </header>
 
-        <h2 class="section-title">Why Choose ECL?</h2>
-        <p class="section-desc">Extreme design that balances low-level control with high-level development efficiency.</p>
-        <div class="features">
-            <div class="feature">
-                <h3>Write It Like Python</h3>
-                <p>Dynamic typing, built-in dictionaries and lists, string interpolation, match-case. No redundant syntax, so you can focus on your business logic.</p>
+        <div class="highlights">
+            <div class="highlight">
+                <div class="num">0</div>
+                <div class="label">运行时依赖 · 无 CRT 无 VM</div>
             </div>
-            <div class="feature">
-                <h3>Run It Like C</h3>
-                <p>AOT-compiled to native machine code with zero VM overhead. Tiny runtime footprint, no environment to install, just double-click the exe to run.</p>
+            <div class="highlight">
+                <div class="num">35.0 KB</div>
+                <div class="label">独立可执行文件体积 (35,840 字节)</div>
             </div>
-            <div class="feature">
-                <h3>Seamless Low-Level Interop</h3>
-                <p>Call system APIs directly through <span class="inline-code">dll_import</span>. No tedious FFI glue code, with perfect C ABI compatibility.</p>
-            </div>
-            <div class="feature">
-                <h3>Minimal Memory Model</h3>
-                <p>Deep copying by default guarantees absolute safety, and variable slots are independent. No reference counting, no GC pauses, and raw memory is managed explicitly by the programmer.</p>
+            <div class="highlight">
+                <div class="num">3</div>
+                <div class="label">编译目标 asm / exe / dll</div>
             </div>
         </div>
 
-        <h2 class="section-title">Minimal Code Examples</h2>
-        
-        <div class="code-header">1. Basic Script (Smooth Like Python)</div>
+        <h2 class="section-title">为什么选择 ECL？</h2>
+        <p class="section-desc">用极致的设计，平衡底层的控制力与高层的开发效率。</p>
+        <div class="features">
+            <div class="feature">
+                <h3>写起来像 Python</h3>
+                <p>动态类型、内置 dict / list、字符串插值、match-case、生成器、with 上下文。没有任何冗余语法，让你专注业务逻辑。</p>
+            </div>
+            <div class="feature">
+                <h3>跑起来像 C</h3>
+                <p>AOT 编译为原生机器码，零虚拟机开销。35.0 KB 独立 exe，无 CRT，不需要安装环境，双击即可运行。</p>
+            </div>
+            <div class="feature">
+                <h3>无缝的底层互操作</h3>
+                <p>通过 <span class="inline-code">dll_import</span> 直接调用系统 API，支持 <span class="inline-code">ptr</span> / <span class="inline-code">in</span> / <span class="inline-code">out</span> 参数修饰与 C ABI 结构体布局，没有繁琐的 FFI 胶水。</p>
+            </div>
+            <div class="feature">
+                <h3>极简的内存模型</h3>
+                <p><span class="inline-code">a &lt;- b</span> 即深拷贝，变量槽位独立；无引用计数、无 GC 停顿；<span class="inline-code">free(x)</span> 显式物理释放并置 null。</p>
+            </div>
+            <div class="feature">
+                <h3>有限泛型，零装箱</h3>
+                <p><span class="inline-code">def T[int, float] max2(T a, T b)</span> 在编译期特化为 <span class="inline-code">max2__int</span> / <span class="inline-code">max2__float</span>，AOT 下就是普通裸函数。</p>
+            </div>
+            <div class="feature">
+                <h3>多语言寄生</h3>
+                <p><span class="inline-code">@@py_py(code)</span> 脱糖为类实例化 + <span class="inline-code">__exec__</span> 调用；实现 <span class="inline-code">__asm__</span> 则编译期内联原生汇编。</p>
+            </div>
+        </div>
+
+        <h2 class="section-title">极简代码示例</h2>
+
+        <div class="code-header">1. 基础脚本 (像 Python 一样丝滑)</div>
+        <p class="code-note">自动类型推断、深拷贝语义、显式释放。</p>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">
@@ -234,7 +322,7 @@
                     <div class="dot green"></div>
                 </div>
             </div>
-            <pre><code>def process_users(list users):
+            <pre><code>def process_users(list users) -> list:
     for u in users:
         u["status"] <- "active"
     end
@@ -244,11 +332,14 @@ end
 # 自动推断类型，无需手动申请内存
 data <- [{"name": "Alice"}, {"name": "Bob"}]
 active <- process_users(data)
-print("First user status:", active[0]["status"])
+print("第一个用户状态:", active[0]["status"])
+
+# a &lt;- b 是深拷贝，free(a) 不影响 b
 free(data)</code></pre>
         </div>
 
-        <div class="code-header">2. Low-Level Interop (Hardcore Like C)</div>
+        <div class="code-header">2. 底层交互 (像 C 一样硬核)</div>
+        <p class="code-note">struct 按 C 对齐布局，<span class="inline-code">out</span> 修饰符自动同步。</p>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">
@@ -263,16 +354,18 @@ free(data)</code></pre>
 end
 
 dll_import "user32.dll":
-    def GetCursorPos(POINT* pt) -> i32
+    def GetCursorPos(out POINT pt) -> i32
 end
 
 p <- POINT()
-if GetCursorPos(&p) != 0:
-    print("Mouse coordinates:", p.x, p.y)
+if GetCursorPos(p) != 0:
+    print("鼠标坐标:", p.x, p.y)
+    print("sizeof(POINT) =", sizeof(POINT))   # 8
 end</code></pre>
         </div>
 
-        <div class="code-header">3. Polyglot Hosting (Ultimate Ecosystem Integration)</div>
+        <div class="code-header">3. 多语言寄生 (极致的生态融合)</div>
+        <p class="code-note">@@ 是纯语法糖：<span class="inline-code">@@py_py(code)</span> → <span class="inline-code">py_py().__exec__(code)</span>。</p>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">
@@ -283,15 +376,102 @@ end</code></pre>
             </div>
             <pre><code>import py
 code <- """
-print(1)
+def add(a, b):
+    return a + b
 """
-ctx <- @@py_py(code)       # 脱糖为 py_py().__exec__(code)
-result <- ctx.run()
-print("The result computed by Python is:", result) # 8</code></pre>
+@@py_py(code)      # 脱糖为 py_py().__exec__(code)，副作用为输出
+
+# 想在 ECL 里拿结果？让 Python 把结果写回约定变量，
+# 或自己在类里实现 __exec__ 暴露返回值。</code></pre>
         </div>
 
-        <h2 class="section-title">How to Build</h2>
-        <p class="section-desc">ECL's compilation toolchain is fully open-source and portable with no installation (UASM + LLVM); all you need is a Python to get started:</p>
+        <div class="code-header">4. 有限泛型 (编译期特化，零装箱)</div>
+        <p class="code-note">白名单封闭，调用时按实参类型特化，AOT 下就是普通裸函数。</p>
+        <div class="window-frame">
+            <div class="window-titlebar">
+                <div class="window-dots">
+                    <div class="dot red"></div>
+                    <div class="dot yellow"></div>
+                    <div class="dot green"></div>
+                </div>
+            </div>
+            <pre><code>def T[int, float] max2(T a, T b) -> T:
+    if a > b:
+        return a
+    end
+    return b
+end
+
+print(max2(3, 7))        # 特化为 max2__int
+print(max2(2.5, 1.5))    # 特化为 max2__float</code></pre>
+        </div>
+
+        <h2 class="section-title">语法速查</h2>
+        <p class="section-desc">几个和主流语言不太一样、但用过就回不去的设计。</p>
+        <table>
+            <thead>
+                <tr>
+                    <th>特性</th>
+                    <th>ECL 写法</th>
+                    <th>说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>变量声明</td>
+                    <td><code>a &lt;- 7</code> / <code>int x &lt;- 9</code></td>
+                    <td>自动推断或显式类型，链式声明 <code>int x &lt;- double b &lt;- 9</code></td>
+                </tr>
+                <tr>
+                    <td>交换变量</td>
+                    <td><code>a &lt;-&gt; b</code></td>
+                    <td>一行交换，无需临时变量</td>
+                </tr>
+                <tr>
+                    <td>数字字面量</td>
+                    <td><code>0\xFF</code> <code>0\b1010</code> <code>2\e10</code> <code>3.14\d</code></td>
+                    <td>统一用 <code>\</code> 做标记，和字符串转义分开</td>
+                </tr>
+                <tr>
+                    <td>隐式乘法</td>
+                    <td><code>2x</code> → <code>2 * x</code></td>
+                    <td>数字在前，标识符最长匹配</td>
+                </tr>
+                <tr>
+                    <td>循环区间</td>
+                    <td><code>for i in 1..10</code> / <code>1..=10</code></td>
+                    <td>右开 / 右闭；<code>1..10+2</code> 指定步长</td>
+                </tr>
+                <tr>
+                    <td>类型判断</td>
+                    <td><code>x is int</code> / <code>x is not MyErr</code></td>
+                    <td>等价 isinstance，沿继承链匹配</td>
+                </tr>
+                <tr>
+                    <td>成员引入</td>
+                    <td><code>using obj</code></td>
+                    <td>块内直接访问成员，无需 <code>obj.</code> 前缀</td>
+                </tr>
+                <tr>
+                    <td>解包</td>
+                    <td><code>a, *rest &lt;- [1,2,3]</code></td>
+                    <td>赋值 / 字面量 / 调用时均支持 <code>*</code> 与 <code>**</code></td>
+                </tr>
+                <tr>
+                    <td>match 默认</td>
+                    <td><code>match expr: case 1: ... end</code></td>
+                    <td>默认不 fallthrough；声明 <code>define const FALLTHROUGH</code> 后全局切换</td>
+                </tr>
+                <tr>
+                    <td>块结构</td>
+                    <td><code>end</code> 显式闭合</td>
+                    <td>缩进不参与解析，可压成一行；分号中间当换行</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <h2 class="section-title">如何构建</h2>
+        <p class="section-desc">工具链完全开源且绿色免安装（UASM + LLVM），只需要一个 Python 即可启动：</p>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">
@@ -303,15 +483,45 @@ print("The result computed by Python is:", result) # 8</code></pre>
             <pre><code># 运行脚本
 python main.py run example/hello.ecl
 
-# 编译为原生的 13KB 独立 exe
+# 编译为原生的 35.0 KB (35,840 字节) 独立 exe
 python main.py compile example/hello.ecl --target exe
 
 # 编译为 C ABI 兼容的动态库
-python main.py compile example/lib.ecl --target dll</code></pre>
+python main.py compile example/lib.ecl --target dll
+
+# 只生成汇编，不汇编不链接
+python main.py compile example/hello.ecl --target asm
+
+# 可选：release 模式去掉行列号，体积/速度略优
+python main.py compile example/hello.ecl --target exe --release</code></pre>
+        </div>
+
+        <h2 class="section-title">当前状态与路线</h2>
+        <div class="roadmap">
+            <div class="roadmap-col">
+                <h4><span class="pill done">已落地</span> 0.2.3</h4>
+                <ul>
+                    <li>解释器 + AOT（asm / exe / dll）三目标一致</li>
+                    <li>有限泛型编译期特化，零装箱</li>
+                    <li>生成器、with 上下文、match-case</li>
+                    <li>dll_import 参数修饰 ptr / in / out</li>
+                    <li>深拷贝内存模型 + 显式 free</li>
+                    <li>运行时错误带行列号定位</li>
+                </ul>
+            </div>
+            <div class="roadmap-col">
+                <h4><span class="pill wip">规划中</span> 后续</h4>
+                <ul>
+                    <li>生成器 <code>send</code> / <code>throw</code> / <code>yield from</code></li>
+                    <li>类解构、列表/字典解构</li>
+                    <li>提前丢弃生成器的 finally 清理</li>
+                    <li><code>@@lua_lua</code> / <code>@@js_js</code> 生态扩展</li>
+                </ul>
+            </div>
         </div>
 
         <footer>
-            &copy; 2026 ECL Project. Built with extreme minimalism.
+            &copy; 2026 ECL Project. Built with extreme minimalism. · ECL 0.2.3
         </footer>
     </div>
 </body>

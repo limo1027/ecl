@@ -52,7 +52,7 @@ class CodeObject:
             program = parser.parse()
         except (LexerError, Exception) as e:
             self.interpreter.error(
-                f"code 对象解析失败: {e}", self, 'SyntaxError')
+                f"code object parse failed: {e}", self, 'SyntaxError')
         self._stmts = program.body
         return self._stmts
 
@@ -74,7 +74,7 @@ class CodeObject:
             vm.run()
         except YieldSignal:
             self.interpreter.error(
-                "yield 只能在函数体里使用", None, 'SyntaxError')
+                "yield can only be used inside a function body", None, 'SyntaxError')
         new_cells = {k: v for k, v in code_globals.items()
                      if k not in parent_scope
                      and k not in self.interpreter.globals}
@@ -218,7 +218,7 @@ class VM:
         if cell is not None:
             if cell.is_const:
                 self.interpreter.error(
-                    f"不能重新赋值常量 '{name}'", None, 'ConstChangingError')
+                    f"cannot reassign constant '{name}'", None, 'ConstChangingError')
             cell.value = value
             return
         self.scope[name] = Cell(value)
@@ -363,7 +363,7 @@ class VM:
                     src_val, self.scope, self.interpreter)
             else:
                 self.interpreter.error(
-                    f"code() 的参数必须是 str，得到 {type(src_val).__name__}",
+                    f"code() argument must be str, got {type(src_val).__name__}",
                     None, 'TypeError')
         elif kind == 'goto':
             self._jump(op[1])
@@ -399,16 +399,16 @@ class VM:
             kwd = self.temps[kw_src]
             if not isinstance(pos, (list, tuple)):
                 self.interpreter.error(
-                    f"* 解包要求 list/tuple，得到 {type(pos).__name__}",
+                    f"* unpacking requires list/tuple, got {type(pos).__name__}",
                     None, 'TypeError')
             if not isinstance(kwd, dict):
                 self.interpreter.error(
-                    f"** 解包要求 dict，得到 {type(kwd).__name__}",
+                    f"** unpacking requires dict, got {type(kwd).__name__}",
                     None, 'TypeError')
             for k in kwd:
                 if not isinstance(k, str):
                     self.interpreter.error(
-                        f"** 解包的键必须是 str，得到 {type(k).__name__}",
+                        f"** unpacking keys must be str, got {type(k).__name__}",
                         None, 'TypeError')
             self.temps[dest] = self.interpreter.call_value(
                 func, list(pos), dict(kwd))
@@ -417,7 +417,7 @@ class VM:
             fn_cell, _ = self._scope_cell(fname)
             if fn_cell is None:
                 self.interpreter.error(
-                    f"未知内置函数: '{fname}'", None, 'NameError')
+                    f"unknown builtin function: '{fname}'", None, 'NameError')
             arg_vals = [self.temps[a] for a in args]
             kwarg_vals = {k: self.temps[v] for k, v in kwargs.items()}
             self.temps[dest] = self.interpreter.call_value(
@@ -484,7 +484,7 @@ class VM:
                 self.temps[dest] = list(val)
             else:
                 self.interpreter.error(
-                    f"{self.interpreter._builtin_type(val)} 不可迭代",
+                    f"{self.interpreter._builtin_type(val)} is not iterable",
                     None, 'TypeError')
         elif kind == 'iter':
             # 迭代协议：obj.__iter__()
@@ -519,7 +519,7 @@ class VM:
             src_val = self.temps[src]
             if not isinstance(src_val, (list, tuple)):
                 self.interpreter.error(
-                    f"* 解包要求 list/tuple，得到 {type(src_val).__name__}",
+                    f"* unpacking requires list/tuple, got {type(src_val).__name__}",
                     None, 'TypeError')
             self.temps[dest].extend(clone_value(x) for x in src_val)
         elif kind == 'new_dict':
@@ -537,12 +537,12 @@ class VM:
             src_val = self.temps[src]
             if not isinstance(src_val, dict):
                 self.interpreter.error(
-                    f"** 解包要求 dict，得到 {type(src_val).__name__}",
+                    f"** unpacking requires dict, got {type(src_val).__name__}",
                     None, 'TypeError')
             for k in src_val:
                 if not isinstance(k, str):
                     self.interpreter.error(
-                        f"** 解包的键必须是 str，得到 {type(k).__name__}",
+                        f"** unpacking keys must be str, got {type(k).__name__}",
                         None, 'TypeError')
             self.temps[dest].update({clone_value(k): clone_value(v)
                                      for k, v in src_val.items()})
@@ -551,16 +551,16 @@ class VM:
             src_val = self.temps[src]
             if not isinstance(src_val, dict):
                 self.interpreter.error(
-                    f"** 解包要求 dict，得到 {type(src_val).__name__}",
+                    f"** unpacking requires dict, got {type(src_val).__name__}",
                     None, 'TypeError')
             for k, v in src_val.items():
                 if not isinstance(k, str):
                     self.interpreter.error(
-                        f"** 解包的键必须是 str，得到 {type(k).__name__}",
+                        f"** unpacking keys must be str, got {type(k).__name__}",
                         None, 'TypeError')
                 if k in self.temps[dest]:
                     self.interpreter.error(
-                        f"关键字参数重复: '{k}'", None, 'TypeError')
+                        f"duplicate keyword argument: '{k}'", None, 'TypeError')
             self.temps[dest].update({clone_value(k): clone_value(v)
                                      for k, v in src_val.items()})
         elif kind == 'to_tuple':
@@ -573,10 +573,10 @@ class VM:
                 actual = len(val)
             except TypeError:
                 self.interpreter.error(
-                    "固定长度 list 需要可 len 的值", None, 'TypeError')
+                    "fixed-length list requires a value that supports len()", None, 'TypeError')
             if actual != expected:
                 self.interpreter.error(
-                    f"固定长度 list 需要 {expected} 个元素，得到 {actual} 个",
+                    f"fixed-length list requires {expected} elements, got {actual}",
                     None, 'ValueError')
         elif kind == 'new_range':
             _, dest, start, end, inclusive, step = op
@@ -596,7 +596,7 @@ class VM:
                 self.interpreter.error(str(e), None, type(e).__name__)
             except TypeError:
                 self.interpreter.error(
-                    "对象不支持下标访问", None, 'TypeError')
+                    "object does not support indexing", None, 'TypeError')
         elif kind in ('set_item', 'set_item_move'):
             _, obj, idx, src = op
             val = self.temps[src]
@@ -608,7 +608,7 @@ class VM:
                 self.interpreter.error(str(e), None, type(e).__name__)
             except TypeError:
                 self.interpreter.error(
-                    "对象不支持下标赋值", None, 'TypeError')
+                    "object does not support item assignment", None, 'TypeError')
         elif kind == 'get_attr':
             _, dest, obj, name = op
             self.temps[dest] = self.interpreter.get_attr(
@@ -673,7 +673,7 @@ class VM:
             val = self.temps[src]
             if not isinstance(val, (EclInstance, EclClass, BaseProxy)):
                 self.interpreter.error(
-                    f"using 的对象必须是实例或类，得到 "
+                    f"using object must be an instance or class, got "
                     f"{self.interpreter._builtin_type(val)}",
                     None, 'TypeError')
             self.temps[dest] = val
@@ -685,7 +685,7 @@ class VM:
             leave = self.interpreter.get_attr_opt(obj, '__leave__')
             if enter is NULL or leave is NULL:
                 self.interpreter.error(
-                    "with 的对象必须实现 __enter__ 和 __leave__",
+                    "with object must implement __enter__ and __leave__",
                     None, 'TypeError')
             entered = self.interpreter.call_value(enter, [], {})
             self.temps[dest] = entered
@@ -727,7 +727,7 @@ class VM:
         elif kind == 'reraise':
             if self.current_exc is not None:
                 raise self.current_exc
-            self.interpreter.error("没有可重新抛出的异常", None, 'RuntimeError')
+            self.interpreter.error("no exception to re-raise", None, 'RuntimeError')
         elif kind == 'exc_match':
             _, dest, type_name = op
             if self.current_exc is None:
@@ -771,12 +771,12 @@ class VM:
         elif kind == 'halt':
             self.pc = len(self.code)
         else:
-            raise EclException('RuntimeError', f"未知指令: {kind}")
+            raise EclException('RuntimeError', f"unknown instruction: {kind}")
 
     def _unpack_assign(self, value, targets):
         if not isinstance(value, (list, tuple)):
             self.interpreter.error(
-                f"赋值解包要求 list/tuple，得到 "
+                f"unpacking assignment requires list/tuple, got "
                 f"{self.interpreter._builtin_type(value)}",
                 None, 'TypeError')
         seq = list(value)
@@ -788,12 +788,12 @@ class VM:
         if star_idx is None:
             if len(seq) < len(targets):
                 self.interpreter.error(
-                    f"赋值解包元素不足: 需要 {len(targets)} 个，"
-                    f"得到 {len(seq)} 个", None, 'ValueError')
+                    f"not enough values to unpack: expected {len(targets)}, "
+                    f"got {len(seq)}", None, 'ValueError')
             if len(seq) != len(targets):
                 self.interpreter.error(
-                    f"赋值解包元素数量不匹配: 需要 {len(targets)} 个，"
-                    f"得到 {len(seq)} 个", None, 'ValueError')
+                    f"wrong number of values to unpack: expected {len(targets)}, "
+                    f"got {len(seq)}", None, 'ValueError')
             for (name, _), v in zip(targets, seq):
                 self.set_var(name, clone_value(v))
             return
@@ -801,8 +801,8 @@ class VM:
         post = targets[star_idx + 1:]
         if len(seq) < len(pre) + len(post):
             self.interpreter.error(
-                f"赋值解包元素不足: 至少需要 {len(pre) + len(post)} 个，"
-                f"得到 {len(seq)} 个", None, 'ValueError')
+                f"not enough values to unpack: expected at least {len(pre) + len(post)}, "
+                f"got {len(seq)}", None, 'ValueError')
         for (name, _), v in zip(pre, seq):
             self.set_var(name, clone_value(v))
         star_name = targets[star_idx][0]
@@ -887,7 +887,7 @@ class VM:
 
         if len(args) != len(params):
             interpreter.error(
-                f"{fn.name}() 需要 {len(params)} 个参数，得到 {len(args)} 个",
+                f"{fn.name}() expects {len(params)} arguments, got {len(args)}",
                 None, 'TypeError')
 
         temps = {}
@@ -976,7 +976,7 @@ class VM:
                 callee = self.get_var(fname)
                 if callee is UNKNOWN:
                     interpreter.error(
-                        f"int 特化调用了未定义函数: '{fname}'",
+                        f"int specialization called undefined function: '{fname}'",
                         None, 'NameError')
                 temps[dest] = interpreter.call_value(
                     callee,
@@ -991,6 +991,6 @@ class VM:
 
             else:
                 interpreter.error(
-                    f"int 特化暂不支持指令: {k}", None, 'RuntimeError')
+                    f"int specialization does not support instruction yet: {k}", None, 'RuntimeError')
 
         return 0  # 走到函数末尾，等价 int_ret_zero

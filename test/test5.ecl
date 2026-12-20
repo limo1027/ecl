@@ -18,7 +18,7 @@ class asm_loop:
     end
 
     def __asm__() -> str:
-        print("[compile-time] 正在生成 asm_loop 的 MASM")
+        print("[compile-time] generating MASM for asm_loop")
         body <- ""
         for i in 1..=3:
             body <- body + "nop\n"
@@ -50,13 +50,13 @@ class asm_counter:
 end
 
 r <- @@asm_loop("ignored")
-check("编译期拼接的 asm 可调用", type(r) == "none")
-check("编译期计算的值进入了 MASM", @@asm_counter() == 15)
+check("compile-time concatenated asm is callable", type(r) == "none")
+check("compile-time computed value goes into MASM", @@asm_counter() == 15)
 
 n <- 0
 for i in 1..=3:
     n <- n + 1
 end
-check("运行时循环照常工作", n == 3)
+check("runtime loops still work", n == 3)
 
 finish()

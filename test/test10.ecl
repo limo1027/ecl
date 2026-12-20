@@ -19,7 +19,7 @@ try:
 except IndexError:
     hit_index <- true
 end
-check("list 读越界抛 IndexError", hit_index)
+check("list read out of range raises IndexError", hit_index)
 
 hit_index <- false
 try:
@@ -27,7 +27,7 @@ try:
 except IndexError:
     hit_index <- true
 end
-check("list 负下标越界抛 IndexError", hit_index)
+check("list negative index out of range raises IndexError", hit_index)
 
 hit_index <- false
 try:
@@ -35,7 +35,7 @@ try:
 except IndexError:
     hit_index <- true
 end
-check("tuple 越界抛 IndexError", hit_index)
+check("tuple out of range raises IndexError", hit_index)
 
 hit_index <- false
 try:
@@ -43,7 +43,7 @@ try:
 except IndexError:
     hit_index <- true
 end
-check("str 越界抛 IndexError", hit_index)
+check("str out of range raises IndexError", hit_index)
 
 hit_index <- false
 try:
@@ -51,7 +51,7 @@ try:
 except IndexError:
     hit_index <- true
 end
-check("list 赋值越界抛 IndexError", hit_index)
+check("list assignment out of range raises IndexError", hit_index)
 
 hit_key <- false
 try:
@@ -59,7 +59,7 @@ try:
 except KeyError:
     hit_key <- true
 end
-check("dict 缺 key 抛 KeyError", hit_key)
+check("dict missing key raises KeyError", hit_key)
 
 hit_type <- false
 try:
@@ -67,7 +67,7 @@ try:
 except TypeError:
     hit_type <- true
 end
-check("不可下标对象抛 TypeError", hit_type)
+check("non-subscriptable object raises TypeError", hit_type)
 
 hit_type <- false
 try:
@@ -75,11 +75,11 @@ try:
 except TypeError:
     hit_type <- true
 end
-check("none 下标抛 TypeError", hit_type)
+check("indexing none raises TypeError", hit_type)
 
-check("bool / 负下标可当下标", lst[True] == 2 and lst[-1] == 3)
+check("bool / negative indices can be used as indices", lst[True] == 2 and lst[-1] == 3)
 
 d["b"] <- 2
-check("dict 赋值插入新 key 正常", d["b"] == 2 and len(d) == 2)
+check("dict assignment inserts a new key", d["b"] == 2 and len(d) == 2)
 
 finish()

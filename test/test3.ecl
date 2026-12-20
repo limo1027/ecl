@@ -21,10 +21,10 @@ class asm_none:
 end
 
 r1 <- @@asm_none("anything")
-check("__asm__ 能被 @@ 调用（不崩、正常退出）", true)
-check("asm 写入的返回值是 none", type(r1) == "none")
+check("__asm__ can be called via @@ (no crash, normal exit)", true)
+check("asm-written return value is none", type(r1) == "none")
 
 r2 <- @@asm_none("another")
-check("同一类可以重复调用", type(r2) == "none")
+check("same class can be called repeatedly", type(r2) == "none")
 
 finish()

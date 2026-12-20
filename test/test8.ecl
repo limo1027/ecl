@@ -26,13 +26,13 @@ class C:
 end
 
 c <- C("ecl")
-check("__init__ 默认参数生效", c.n == 3 and c.tag == "x" and c.flag == True)
-check("方法默认参数生效", c.describe() == "[ecl:3:2")
-check("显式传参覆盖默认值", c.describe(">", 5) == ">ecl:3:5")
-check("__str__ 的默认参数生效", str(c) == "*ecl*")
+check("__init__ default arguments take effect", c.n == 3 and c.tag == "x" and c.flag == True)
+check("method default arguments take effect", c.describe() == "[ecl:3:2")
+check("explicit arguments override defaults", c.describe(">", 5) == ">ecl:3:5")
+check("__str__ default arguments take effect", str(c) == "*ecl*")
 
 d <- C("two", 9)
-check("只省略部分默认值", d.n == 9 and d.tag == "x" and d.flag == True)
-check("部分默认时其它参数仍按位置绑定", d.describe("=") == "=two:9:2")
+check("omitting only some defaults", d.n == 9 and d.tag == "x" and d.flag == True)
+check("remaining arguments still bind by position with partial defaults", d.describe("=") == "=two:9:2")
 
 finish()

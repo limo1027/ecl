@@ -112,7 +112,7 @@ class Checker:
     def warn(self, msg, node=None):
         line = getattr(node, 'line', 0) if node is not None else 0
         col = getattr(node, 'col', 0) if node is not None else 0
-        text = f"[行 {line}, 列 {col}] 警告: {msg}" if line else f"警告: {msg}"
+        text = f"[Line {line}, Col {col}] Warning: {msg}" if line else f"Warning: {msg}"
         if text not in self.warnings:
             self.warnings.append(text)
 
@@ -121,7 +121,8 @@ class Checker:
         if name in scope:
             line = node.line if node else 0
             col = node.col if node else 0
-            raise CheckError(f"变量 '{name}' 重复声明", line=line, col=col)
+            raise CheckError(
+                f"Identifier '{name}' has already been declared", line=line, col=col)
         scope[name] = {
             'type': type_name,
             'annotated': annotated,
@@ -161,7 +162,7 @@ class Checker:
             if isinstance(stmt, StructDefStmt):
                 if stmt.name in self.known_structs:
                     raise CheckError(
-                        f"struct '{stmt.name}' 重复声明",
+                        f"Redefinition of struct '{stmt.name}'",
                         line=stmt.line, col=stmt.col)
                 self.known_structs[stmt.name] = stmt.fields
         for stmt in program.body:
@@ -194,7 +195,7 @@ class Checker:
         for name in self.exports:
             if len(self.function_signatures.get(name, [])) > 1:
                 raise CheckError(
-                    f"导出函数 '{name}' 不能重载（C ABI 没有重载）",
+                    f"Exported function '{name}' cannot be overloaded (no overloading in C ABI)",
                     line=program.body[0].line if program.body else 0,
                     col=0)
         self.using_frames.append(set())
@@ -210,72 +211,72 @@ class Checker:
         for f in stmt.fields:
             if f.name in seen:
                 raise CheckError(
-                    f"struct '{stmt.name}' 字段 '{f.name}' 重复",
+                    f"Duplicate field '{f.name}' in struct '{stmt.name}'",
                     line=f.line, col=f.col)
             seen.add(f.name)
             if f.type_name not in STRUCT_SCALAR_TYPES \
                     and f.type_name not in self.known_structs \
                     and not f.type_name.endswith('*'):
                 raise CheckError(
-                    f"struct 字段 '{f.name}' 的类型 '{f.type_name}' 不支持",
+                    f"Struct field '{f.name}' has unsupported type '{f.type_name}'",
                     line=f.line, col=f.col)
 
     def _register_dll_import(self, stmt):
         for f in stmt.funcs:
             if f.name in self.dll_functions:
                 raise CheckError(
-                    f"dll_import 函数 '{f.name}' 重复声明",
+                    f"Duplicate declaration of dll_import function '{f.name}'",
                     line=f.line, col=f.col)
             if f.name in self.function_signatures:
                 raise CheckError(
-                    f"dll_import 函数 '{f.name}' 与 ECL 函数重名",
+                    f"dll_import function '{f.name}' has the same name as an ECL function",
                     line=f.line, col=f.col)
             if f.name in BUILTIN_NAMES:
                 raise CheckError(
-                    f"dll_import 函数 '{f.name}' 与内置函数重名",
+                    f"dll_import function '{f.name}' has the same name as a built-in function",
                     line=f.line, col=f.col)
             if self.lookup(f.name) is not None:
                 raise CheckError(
-                    f"dll_import 函数 '{f.name}' 与变量重名",
+                    f"dll_import function '{f.name}' has the same name as a variable",
                     line=f.line, col=f.col)
             for p in f.params:
                 t = p.get('type')
                 if t not in C_ABI_TYPES and t not in self.known_structs \
                         and not (t or '').endswith('*'):
                     raise CheckError(
-                        f"dll_import 函数 '{f.name}' 参数 '{p['name']}' "
-                        f"的类型 '{t}' 不能用于 DLL 调用",
+                        f"dll_import function '{f.name}' parameter '{p['name']}' "
+                        f"has type '{t}' that cannot be used in a DLL call",
                         line=f.line, col=f.col)
                 if p.get('modifier') not in (None, 'ptr', 'in', 'out'):
                     raise CheckError(
-                        f"dll_import 参数修饰符错误: {p.get('modifier')}",
+                        f"Invalid dll_import parameter modifier: {p.get('modifier')}",
                         line=f.line, col=f.col)
             if f.return_type not in C_ABI_TYPES \
                     and not (f.return_type or '').endswith('*'):
                 raise CheckError(
-                    f"dll_import 函数 '{f.name}' 的返回类型 "
-                    f"'{f.return_type}' 不能用于 DLL 调用",
+                    f"dll_import function '{f.name}' has return type "
+                    f"'{f.return_type}' that cannot be used in a DLL call",
                     line=f.line, col=f.col)
             self.dll_functions[f.name] = f
 
     def _check_export(self, stmt):
         if stmt.name in self.exports:
             raise CheckError(
-                f"导出函数 '{stmt.name}' 不能重载（C ABI 没有重载）",
+                f"Exported function '{stmt.name}' cannot be overloaded (C ABI has no overloading)",
                 line=stmt.line, col=stmt.col)
         if stmt.varargs or stmt.kwargs:
             raise CheckError(
-                f"导出函数 '{stmt.name}' 不能使用 *args/**kwargs",
+                f"Exported function '{stmt.name}' cannot use *args/**kwargs",
                 line=stmt.line, col=stmt.col)
         for p in stmt.params:
             if p.get('type') not in C_ABI_TYPES:
                 raise CheckError(
-                    f"导出函数 '{stmt.name}' 参数 '{p['name']}' 的类型必须是 "
-                    f"C ABI 类型（int/i64/i32/float/double/bool/str/cstr/"
-                    f"ptr/none）", line=stmt.line, col=stmt.col)
+                    f"Exported function '{stmt.name}' parameter '{p['name']}' must have a "
+                    f"C ABI type (int/i64/i32/float/double/bool/str/cstr/"
+                    f"ptr/none)", line=stmt.line, col=stmt.col)
         if stmt.return_type not in C_ABI_TYPES:
             raise CheckError(
-                f"导出函数 '{stmt.name}' 的返回类型必须是 C ABI 类型",
+                f"Exported function '{stmt.name}' must have a C ABI return type",
                 line=stmt.line, col=stmt.col)
         self.exports.append(stmt.name)
 
@@ -292,13 +293,13 @@ class Checker:
                 module_path = candidate
                 break
         if module_path is None:
-            self.warn(f"找不到模块 '{stmt.module}'", stmt)
+            self.warn(f"Module '{stmt.module}' not found", stmt)
             return
         try:
             mod_src = module_path.read_text(encoding='utf-8')
             mod_program = Parser(split_token(mod_src)).parse()
         except (OSError, LexerError, ParseError) as e:
-            self.warn(f"模块 '{stmt.module}' 解析失败: {e}", stmt)
+            self.warn(f"Failed to parse module '{stmt.module}': {e}", stmt)
             return
 
         from_names = dict((orig, alias or orig)
@@ -409,14 +410,14 @@ class Checker:
             if self.in_function > 0 or not isinstance(stmt, FuncDefStmt) \
                     or len(self.scope_stack) > 1:
                 raise CheckError(
-                    "public/private 仅在 class 内或顶层 DLL 导出时有效",
+                    "public/private is only valid inside a class or on a top-level DLL export",
                     line=getattr(stmt, 'line', 0),
                     col=getattr(stmt, 'col', 0))
 
         if isinstance(stmt, (StructDefStmt, DllImportStmt)):
             if self.in_function > 0 or len(self.scope_stack) > 1:
                 raise CheckError(
-                    "struct / dll_import 只能在顶层声明",
+                    "struct / dll_import can only be declared at top level",
                     line=stmt.line, col=stmt.col)
             return
 
@@ -461,46 +462,46 @@ class Checker:
         elif isinstance(stmt, ReturnStmt):
             if self.in_function == 0:
                 raise CheckError(
-                    "'return' 必须在函数内使用",
+                    "'return' must be used inside a function",
                     line=stmt.line, col=stmt.col)
             if stmt.value is not None and isinstance(stmt.value, Literal) \
                     and stmt.value.value is NULL:
                 raise CheckError(
-                    "null 不能作为返回值（请用 none）",
+                    "null cannot be returned (use none)",
                     line=stmt.line, col=stmt.col)
             if stmt.value is not None and self.generator_stack \
                     and self.generator_stack[-1]:
                 raise CheckError(
-                    "生成器里的 return 不能带值（return 无值表示结束生成器）",
+                    "return in a generator cannot have a value (a bare return ends the generator)",
                     line=stmt.line, col=stmt.col)
             if stmt.value is not None and isinstance(stmt.value, Literal) \
                     and stmt.value.value is UNKNOWN:
                 raise CheckError(
-                    "unknown 不能作为返回值", line=stmt.line, col=stmt.col)
+                    "unknown cannot be returned", line=stmt.line, col=stmt.col)
             value_type = self.check_expr(stmt.value) if stmt.value else 'none'
             if self.current_return_type and value_type:
                 if not self.compatible(self.current_return_type, value_type):
                     raise CheckError(
-                        f"返回值类型错误: 期望 {self.current_return_type}，"
-                        f"但得到 {value_type}",
+                        f"Return type error: expected {self.current_return_type}, "
+                        f"got {value_type}",
                         line=stmt.line, col=stmt.col)
 
         elif isinstance(stmt, BreakStmt):
             if self.loop_depth == 0 and self.match_depth == 0:
                 raise CheckError(
-                    "'break' 必须在循环或 match 内使用",
+                    "'break' must be used inside a loop or match",
                     line=stmt.line, col=stmt.col)
 
         elif isinstance(stmt, ContinueStmt):
             if self.loop_depth == 0:
                 raise CheckError(
-                    "'continue' 只能在循环内使用（match 不是循环）",
+                    "'continue' can only be used inside a loop (match is not a loop)",
                     line=stmt.line, col=stmt.col)
 
         elif isinstance(stmt, GotoStmt):
             if stmt.label not in self.labels:
                 raise CheckError(
-                    f"goto 目标标签不存在: '{stmt.label}'",
+                    f"goto target label does not exist: '{stmt.label}'",
                     line=stmt.line, col=stmt.col)
 
         elif isinstance(stmt, LabelStmt):
@@ -543,15 +544,15 @@ class Checker:
         if stmt.name == 'FALLTHROUGH':
             if not stmt.is_const:
                 raise CheckError(
-                    "FALLTHROUGH 必须用 define const 声明",
+                    "FALLTHROUGH must be declared with define const",
                     line=stmt.line, col=stmt.col)
             if stmt.value is not None:
                 raise CheckError(
-                    "FALLTHROUGH 不能作为值使用",
+                    "FALLTHROUGH cannot be used as a value",
                     line=stmt.line, col=stmt.col)
             if self.lookup('FALLTHROUGH') is not None:
                 raise CheckError(
-                    "FALLTHROUGH 重复声明",
+                    "Duplicate declaration of FALLTHROUGH",
                     line=stmt.line, col=stmt.col)
             self.declare('FALLTHROUGH', 'const', annotated=True,
                          is_const=True, node=stmt)
@@ -560,18 +561,18 @@ class Checker:
         # ref 已移除：语言层不再提供别名，改用深拷贝 / buffer
         if stmt.is_ref:
             raise CheckError(
-                "ref 已移除（ECL 0.1.0 新内存模型）；请直接赋值或使用 buffer",
+                "ref has been removed (ECL 0.1.0 new memory model); assign directly or use buffer",
                 line=stmt.line, col=stmt.col)
 
         # x <- null / x <- unknown 是错误
         if stmt.value is not None and isinstance(stmt.value, Literal):
             if stmt.value.value is NULL:
                 raise CheckError(
-                    "null 不能作为右值（请用 none）",
+                    "null cannot be used as an rvalue (use none)",
                     line=stmt.line, col=stmt.col)
             if stmt.value.value is UNKNOWN:
                 raise CheckError(
-                    "unknown 不能作为右值", line=stmt.line, col=stmt.col)
+                    "unknown cannot be used as an rvalue", line=stmt.line, col=stmt.col)
 
         # define any x 只声明，赋值为 null
         if stmt.value is None:
@@ -587,8 +588,8 @@ class Checker:
             base = stmt.type_name.split('[')[0].strip().split()[0]
             if value_type and not self.compatible(base, value_type):
                 raise CheckError(
-                    f"类型错误: 变量 '{stmt.name}' 注解为 {stmt.type_name}，"
-                    f"但赋值表达式类型为 {value_type}",
+                    f"TypeError: variable '{stmt.name}' is annotated as {stmt.type_name}, "
+                    f"but the assigned expression has type {value_type}",
                     line=stmt.line, col=stmt.col)
             self.declare(stmt.name, stmt.type_name, annotated=True,
                          is_const=stmt.is_const, node=stmt)
@@ -600,7 +601,7 @@ class Checker:
         vt = self.check_expr(stmt.value)
         if vt not in ('list', 'tuple', 'unknown', None):
             self.warn(
-                f"赋值解包的右侧是 {vt}，运行时将抛 TypeError", stmt)
+                f"The right side of unpacking assignment is {vt}; a TypeError will be raised at runtime", stmt)
         elem_type = None
         if vt == 'list':
             elem_type = 'any'
@@ -610,7 +611,7 @@ class Checker:
                 info = self.lookup(t.name)
                 if info['is_const']:
                     raise CheckError(
-                        f"不能重新赋值常量 '{t.name}'",
+                        f"Cannot reassign constant '{t.name}'",
                         line=stmt.line, col=stmt.col)
                 if info['annotated'] and elem_type and not self.compatible(
                         info['type'], elem_type):
@@ -655,39 +656,39 @@ class Checker:
         """
         line, col = templ.line, templ.col
         if not templ.is_generic:
-            raise CheckError(f"'{name}' 不是泛型模板", line=line, col=col)
+            raise CheckError(f"'{name}' is not a generic template", line=line, col=col)
         if name in self.generic_templates:
-            raise CheckError(f"泛型模板 '{name}' 重复声明", line=line, col=col)
+            raise CheckError(f"Duplicate declaration of generic template '{name}'", line=line, col=col)
         if name in BUILTIN_NAMES:
             raise CheckError(
-                f"泛型模板 '{name}' 与内置名冲突", line=line, col=col)
+                f"Generic template '{name}' conflicts with a built-in name", line=line, col=col)
         if name in self.function_signatures:
             raise CheckError(
-                f"泛型模板 '{name}' 与普通函数重名（泛型不支持重载）",
+                f"Generic template '{name}' has the same name as a regular function (generics do not support overloading)",
                 line=line, col=col)
         if name in self.dll_functions:
             raise CheckError(
-                f"泛型模板 '{name}' 与 dll_import 函数重名",
+                f"Generic template '{name}' has the same name as a dll_import function",
                 line=line, col=col)
         if name in self.known_classes or name in self.known_structs:
             raise CheckError(
-                f"泛型模板 '{name}' 与类/struct 重名", line=line, col=col)
+                f"Generic template '{name}' has the same name as a class/struct", line=line, col=col)
         if templ.varargs or templ.kwargs:
             raise CheckError(
-                f"泛型函数 '{name}' 不支持 *args / **kwargs",
+                f"Generic function '{name}' does not support *args / **kwargs",
                 line=line, col=col)
         if templ.visibility:
             raise CheckError(
-                f"泛型函数 '{name}' 不能用于 DLL 导出（public）",
+                f"Generic function '{name}' cannot be used for DLL export (public)",
                 line=line, col=col)
         for t in templ.type_whitelist:
             if t == templ.type_param:
                 raise CheckError(
-                    f"泛型白名单不能引用占位符 '{t}'", line=line, col=col)
+                    f"Generic whitelist cannot reference the placeholder '{t}'", line=line, col=col)
             if t not in BUILTIN_TYPES and t not in self.known_classes \
                     and t not in self.known_structs:
                 raise CheckError(
-                    f"泛型函数 '{name}' 白名单里的类型 '{t}' 未定义",
+                    f"Generic function '{name}' whitelist references undefined type '{t}'",
                     line=line, col=col)
         self.generic_templates[name] = templ
 
@@ -697,14 +698,14 @@ class Checker:
         line, col = expr.line, expr.col
         if any(isinstance(a, Starred) for a in expr.args):
             raise CheckError(
-                f"泛型函数 '{templ.name}' 不支持 * / ** 解包",
+                f"Generic function '{templ.name}' does not support * / ** unpacking",
                 line=line, col=col)
         params = templ.params
         pnames = [p['name'] for p in params]
         if len(expr.args) > len(params):
             raise CheckError(
-                f"调用泛型函数 '{templ.name}' 参数过多: 最多 {len(params)} 个，"
-                f"但给了 {len(expr.args)} 个", line=line, col=col)
+                f"Too many arguments in call to generic function '{templ.name}': at most {len(params)}, "
+                f"but got {len(expr.args)}", line=line, col=col)
 
         supplied = {}
         for i, a in enumerate(expr.args):
@@ -712,19 +713,19 @@ class Checker:
         for key, val in expr.kwargs:
             if key not in pnames:
                 raise CheckError(
-                    f"调用泛型函数 '{templ.name}' 未知关键字参数: '{key}'",
+                    f"Unknown keyword argument in call to generic function '{templ.name}': '{key}'",
                     line=line, col=col)
             idx = pnames.index(key)
             if idx in supplied:
                 raise CheckError(
-                    f"调用泛型函数 '{templ.name}' 参数 '{key}' 重复给出",
+                    f"Argument '{key}' given more than once in call to generic function '{templ.name}'",
                     line=line, col=col)
             supplied[idx] = self.check_expr(val)
 
         for i, p in enumerate(params):
             if i not in supplied and p.get('default') is None:
                 raise CheckError(
-                    f"调用泛型函数 '{templ.name}' 缺少参数 '{p['name']}'",
+                    f"Missing argument '{p['name']}' in call to generic function '{templ.name}'",
                     line=line, col=col)
 
         # 类型推不出来的实参（None / unknown）先放行：
@@ -741,19 +742,19 @@ class Checker:
                 concrete = self._merge_generic_type(templ, concrete, at, i)
             elif ptype and at and not self.compatible(ptype, at):
                 self.warn(
-                    f"调用泛型函数 '{templ.name}' 第 {i + 1} 个参数: 期望 "
-                    f"{ptype}，得到 {at}", expr)
+                    f"Call to generic function '{templ.name}', argument {i + 1}: expected "
+                    f"{ptype}, got {at}", expr)
 
         if concrete is None:
             if deferred:
                 return 'unknown'
             raise CheckError(
-                f"泛型函数 '{templ.name}' 无法推断 {tparam} 的具体类型："
-                f"至少需要一个 {tparam} 类型的实参", line=line, col=col)
+                f"Cannot infer a concrete type for {tparam} in generic function '{templ.name}': "
+                f"at least one argument of type {tparam} is required", line=line, col=col)
         if concrete not in templ.type_whitelist:
             raise CheckError(
-                f"泛型函数 '{templ.name}' 不支持类型 '{concrete}'"
-                f"（{tparam} 允许: {', '.join(templ.type_whitelist)}）",
+                f"Generic function '{templ.name}' does not support type '{concrete}'"
+                f" ({tparam} allows: {', '.join(templ.type_whitelist)})",
                 line=line, col=col)
         return concrete if templ.return_type == tparam else templ.return_type
 
@@ -763,8 +764,8 @@ class Checker:
         col = getattr(templ, 'col', 0)
         if actual in (None, 'any', 'unknown'):
             raise CheckError(
-                f"TypeError: 泛型函数 '{templ.name}' 不接受 "
-                f"{actual or '未知'} 类型，请使用具体的类型",
+                f"TypeError: generic function '{templ.name}' does not accept "
+                f"the type '{actual or 'unknown'}'; use a concrete type",
                 line=line, col=col)
         if current is None:
             return actual
@@ -773,15 +774,15 @@ class Checker:
         if current in ('int', 'float') and actual in ('int', 'float'):
             return 'float'
         raise CheckError(
-            f"泛型函数 '{templ.name}' 第 {index + 1} 个参数类型不一致: "
-            f"{current} 与 {actual}（同一个 {templ.type_param} 必须是同一种具体类型）",
+            f"Type mismatch for parameter {index + 1} of generic function '{templ.name}': "
+            f"{current} vs {actual} (the same {templ.type_param} must be the same concrete type)",
             line=line, col=col)
 
     def _check_generic_body(self, templ):
         """检查泛型模板的函数体（占位符 T 当通配符）。"""
         if contains_yield(templ.body):
             raise CheckError(
-                f"泛型函数 '{templ.name}' 暂不支持 yield（生成器）",
+                f"Generic function '{templ.name}' does not support yield (generators) yet",
                 line=templ.line, col=templ.col)
         old_tparam = self.type_param
         self.type_param = templ.type_param
@@ -812,14 +813,14 @@ class Checker:
             # 顶层泛型模板不进 body（Parser 已单独收进 generic_templates），
             # 走到这里说明写在了函数/类/分支里面。
             raise CheckError(
-                "泛型函数只能在顶层定义",
+                "Generic functions can only be defined at top level",
                 line=stmt.line, col=stmt.col)
         self._register_signature(stmt)
         is_gen = contains_yield(stmt.body)
         if is_gen and stmt.return_type not in (None, 'generator'):
             raise CheckError(
-                f"生成器函数 '{stmt.name}' 的返回类型是 generator，"
-                f"不能显式注解成 '{stmt.return_type}'",
+                f"Generator function '{stmt.name}' has return type generator and "
+                f"cannot be explicitly annotated as '{stmt.return_type}'",
                 line=stmt.line, col=stmt.col)
         # 默认值在定义处求值（在函数作用域之外），先单独检查一遍
         for p in stmt.params:
@@ -876,7 +877,7 @@ class Checker:
         for base in stmt.bases:
             if self.lookup(base) is None and base not in BUILTIN_NAMES \
                     and base not in self.known_classes:
-                self.warn(f"基类 '{base}' 未定义", stmt)
+                self.warn(f"Base class '{base}' is undefined", stmt)
         self.in_class += 1
         self.push_scope()
         self.class_body_depth += 1
@@ -894,14 +895,14 @@ class Checker:
     def check_method_def(self, method_stmt, base_names=()):
         if method_stmt.is_generic:
             raise CheckError(
-                "泛型函数只能在顶层定义（不能写在类里）",
+                "Generic functions can only be defined at top level (not inside a class)",
                 line=method_stmt.line, col=method_stmt.col)
         self._register_signature(method_stmt)
         is_gen = contains_yield(method_stmt.body)
         if is_gen and method_stmt.return_type not in (None, 'generator'):
             raise CheckError(
-                f"生成器函数 '{method_stmt.name}' 的返回类型是 generator，"
-                f"不能显式注解成 '{method_stmt.return_type}'",
+                f"Generator function '{method_stmt.name}' has return type generator and "
+                f"cannot be explicitly annotated as '{method_stmt.return_type}'",
                 line=method_stmt.line, col=method_stmt.col)
         # 默认值在类定义处求值（此时 self 还不存在），单独检查
         for p in method_stmt.params:
@@ -959,7 +960,7 @@ class Checker:
                             'unknown', None, 'any', 'buffer', 'generator')
                 or it_base in self.known_classes)
             if not iterable_ok:
-                self.warn(f"for 遍历的对象类型是 {it}，可能无法迭代", stmt)
+                self.warn(f"The object iterated by for has type {it} and may not be iterable", stmt)
 
         self.push_scope()
         if stmt.variable:
@@ -976,8 +977,8 @@ class Checker:
             # 文档要求变量/简单左值（case 体内通过该变量引用匹配值）。
             # 这里放宽为任意表达式：只影响“体内能否引用匹配值”，不影响匹配本身。
             self.warn(
-                "match 的表达式不是变量或简单左值，case 体内无法通过变量"
-                "引用匹配值", stmt)
+                "The match expression is not a variable or simple lvalue; the case body cannot "
+                "refer to the matched value through the variable", stmt)
         self.check_expr(stmt.value)
 
         seen_wildcard = False
@@ -988,24 +989,24 @@ class Checker:
                 if isinstance(pattern, MatchWildcard):
                     if seen_wildcard:
                         raise CheckError(
-                            "match 中 '_' 只能出现一次",
+                            "'_' can appear only once in a match",
                             line=case.line, col=case.col)
                     seen_wildcard = True
                     if idx != len(stmt.cases) - 1:
                         self.warn(
-                            "'_' 之后的 case 不可达", pattern)
+                            "Cases after '_' are unreachable", pattern)
                 elif isinstance(pattern, MatchType):
                     name = pattern.type_name
                     if name not in MATCH_TYPE_NAMES \
                             and name not in self.known_classes \
                             and name not in BUILTIN_TYPES:
-                        self.warn(f"match 类型模式引用了未知类型 '{name}'",
+                        self.warn(f"match type pattern references unknown type '{name}'",
                                   pattern)
                 elif isinstance(pattern, MatchMulti):
                     for v in pattern.values:
                         if isinstance(v, (list, dict, tuple)):
                             raise CheckError(
-                                "多值模式只允许字面量",
+                                "Multi-value patterns may only contain literals",
                                 line=case.line, col=case.col)
                 if case.guard is not None:
                     self.check_expr(case.guard)
@@ -1021,7 +1022,7 @@ class Checker:
             et = self.check_expr(expr)
             if et in SCALAR_TYPES - {'unknown'}:
                 self.warn(
-                    f"with 的对象类型是 {et}，运行时可能抛 TypeError",
+                    f"The with object has type {et}; a TypeError may be raised at runtime",
                     stmt)
             if name:
                 self.declare(name, 'any', node=stmt)   # 外层作用域
@@ -1038,12 +1039,12 @@ class Checker:
         et = self.check_expr(stmt.expr)
         if et in SCALAR_TYPES - {'unknown'}:
             self.warn(
-                f"using 的对象类型是 {et}，运行时可能抛 TypeError", stmt)
+                f"The using object has type {et}; a TypeError may be raised at runtime", stmt)
         desc = _expr_desc(stmt.expr)
         if self.using_frames:
             frame = self.using_frames[-1]
             if desc in frame:
-                self.warn(f"同一个块内重复 using 同一对象 '{desc}'", stmt)
+                self.warn(f"Duplicate using of the same object '{desc}' in the same block", stmt)
             frame.add(desc)
 
     # ---------- 表达式检查 ----------
@@ -1061,7 +1062,7 @@ class Checker:
                     and name not in BUILTIN_NAMES \
                     and name not in self.known_classes \
                     and name not in self.known_structs:
-                self.warn(f"is 引用了未知类型 '{name}'", expr)
+                self.warn(f"is references unknown type '{name}'", expr)
             return 'bool'
 
         if isinstance(expr, CodeLiteral):
@@ -1070,14 +1071,14 @@ class Checker:
                 Parser(tokens).parse()
             except (LexerError, ParseError) as e:
                 raise CheckError(
-                    f"code 字符串语法错误: {e}",
+                    f"Syntax error in code string: {e}",
                     line=expr.line, col=expr.col)
             return 'code'
 
         if isinstance(expr, YieldExpr):
             if self.in_function == 0 or self.class_body_depth > 0:
                 raise CheckError(
-                    "yield 只能在函数体里使用（不能在类体/顶层）",
+                    "yield can only be used inside a function body (not in a class body or at top level)",
                     line=expr.line, col=expr.col)
             if expr.value is not None:
                 self.check_expr(expr.value)
@@ -1092,7 +1093,7 @@ class Checker:
         if isinstance(expr, Variable):
             if expr.name == 'FALLTHROUGH':
                 raise CheckError(
-                    "FALLTHROUGH 不能作为值使用",
+                    "FALLTHROUGH cannot be used as a value",
                     line=expr.line, col=expr.col)
             info = self.lookup(expr.name)
             if info is not None:
@@ -1113,7 +1114,7 @@ class Checker:
                 # using 引入的成员在编译期不可知，交给运行时
                 return 'any'
             self.warn(
-                f"使用了未定义的变量 '{expr.name}'，其值为 unknown", expr)
+                f"Use of undefined variable '{expr.name}' (value is unknown)", expr)
             return 'unknown'
 
         if isinstance(expr, Binary):
@@ -1158,17 +1159,17 @@ class Checker:
             vt = self.check_expr(expr.value)
             if isinstance(expr.value, Literal) and expr.value.value is NULL:
                 raise CheckError(
-                    "null 不能作为右值（请用 none）",
+                    "null cannot be used as an rvalue (use none)",
                     line=expr.line, col=expr.col)
             if isinstance(expr.value, Literal) and expr.value.value is UNKNOWN:
                 raise CheckError(
-                    "unknown 不能作为右值",
+                    "unknown cannot be used as an rvalue",
                     line=expr.line, col=expr.col)
             if isinstance(expr.name, Variable):
                 name = expr.name.name
                 if name == 'FALLTHROUGH':
                     raise CheckError(
-                        "FALLTHROUGH 不能作为值使用",
+                        "FALLTHROUGH cannot be used as a value",
                         line=expr.line, col=expr.col)
                 info = self.lookup(name)
                 if info is None:
@@ -1177,13 +1178,13 @@ class Checker:
                 else:
                     if info['is_const']:
                         raise CheckError(
-                            f"不能重新赋值常量 '{name}'",
+                            f"Cannot reassign constant '{name}'",
                             line=expr.line, col=expr.col)
                     if info['annotated'] and vt and not self.compatible(
                             info['type'], vt):
                         raise CheckError(
-                            f"类型错误: 变量 '{name}' 注解为 {info['type']}，"
-                            f"但赋值表达式类型为 {vt}",
+                            f"TypeError: variable '{name}' is annotated as {info['type']}, "
+                            f"but the assigned expression has type {vt}",
                             line=expr.line, col=expr.col)
                     if not info['annotated']:
                         info['type'] = vt
@@ -1208,7 +1209,7 @@ class Checker:
                     if f.name == expr.attr:
                         return f.type_name
                 raise CheckError(
-                    f"struct '{obj_type}' 没有字段 '{expr.attr}'",
+                    f"Struct '{obj_type}' has no field '{expr.attr}'",
                     line=expr.line, col=expr.col)
             return None
 
@@ -1224,11 +1225,11 @@ class Checker:
                     st = self.check_expr(e.value)
                     if e.double:
                         raise CheckError(
-                            "* 不能出现在 list 里（用 *expr）",
+                            "** cannot appear in a list (use *expr)",
                             line=e.line, col=e.col)
                     if st not in ('list', 'tuple', 'unknown', None):
                         raise CheckError(
-                            f"list 解包要求 list/tuple，得到 {st}",
+                            f"list unpacking requires list/tuple, got {st}",
                             line=e.line, col=e.col)
                 else:
                     self.check_expr(e)
@@ -1240,10 +1241,10 @@ class Checker:
                     st = self.check_expr(e.value)
                     if e.double:
                         raise CheckError(
-                            "** 不能出现在 tuple 里", line=e.line, col=e.col)
+                            "** cannot appear in a tuple", line=e.line, col=e.col)
                     if st not in ('list', 'tuple', 'unknown', None):
                         raise CheckError(
-                            f"tuple 解包要求 list/tuple，得到 {st}",
+                            f"tuple unpacking requires list/tuple, got {st}",
                             line=e.line, col=e.col)
                 else:
                     self.check_expr(e)
@@ -1255,7 +1256,7 @@ class Checker:
                     st = self.check_expr(k.value)
                     if st not in ('dict', 'unknown', None):
                         raise CheckError(
-                            f"dict 解包要求 dict，得到 {st}",
+                            f"dict unpacking requires dict, got {st}",
                             line=k.line, col=k.col)
                 else:
                     self.check_expr(k)
@@ -1283,15 +1284,15 @@ class Checker:
             ri = self.lookup(expr.right)
             if li is None:
                 raise CheckError(
-                    f"交换操作: 变量 '{expr.left}' 未声明",
+                    f"Swap operation: variable '{expr.left}' is not declared",
                     line=expr.line, col=expr.col)
             if ri is None:
                 raise CheckError(
-                    f"交换操作: 变量 '{expr.right}' 未声明",
+                    f"Swap operation: variable '{expr.right}' is not declared",
                     line=expr.line, col=expr.col)
             if li['is_const'] or ri['is_const']:
                 raise CheckError(
-                    "不能交换常量", line=expr.line, col=expr.col)
+                    "Cannot swap constants", line=expr.line, col=expr.col)
             return None
 
         return None
@@ -1301,13 +1302,13 @@ class Checker:
         name = expr.class_name
         if name not in self.known_classes:
             raise CheckError(
-                f"@@ 目标类 '{name}' 不存在（请先 import 对应模块）",
+                f"@@ target class '{name}' does not exist (import the corresponding module first)",
                 line=expr.line, col=expr.col)
         # __asm__：编译期内联（AOT 后端生成原生函数）；__exec__：旧语义。
         if not self._class_has_method(name, '__asm__') \
                 and not self._class_has_method(name, '__exec__'):
             raise CheckError(
-                f"@@ 目标类 '{name}' 没有实现 __exec__ 方法（也未实现 __asm__）",
+                f"@@ target class '{name}' does not implement __exec__ (nor __asm__)",
                 line=expr.line, col=expr.col)
         for a in expr.args:
             if isinstance(a, Starred):
@@ -1315,12 +1316,12 @@ class Checker:
                 if a.double:
                     if t not in ('dict', 'unknown', None):
                         raise CheckError(
-                            f"** 解包要求 dict，得到 {t}",
+                            f"** unpacking requires dict, got {t}",
                             line=a.line, col=a.col)
                 else:
                     if t not in ('list', 'tuple', 'unknown', None):
                         raise CheckError(
-                            f"* 解包要求 list/tuple，得到 {t}",
+                            f"* unpacking requires list/tuple, got {t}",
                             line=a.line, col=a.col)
             else:
                 self.check_expr(a)
@@ -1339,13 +1340,13 @@ class Checker:
                     spread_kw = True
                     if t not in ('dict', 'unknown', None):
                         raise CheckError(
-                            f"** 解包要求 dict，得到 {t}",
+                            f"** unpacking requires dict, got {t}",
                             line=a.line, col=a.col)
                 else:
                     spread_pos = True
                     if t not in ('list', 'tuple', 'unknown', None):
                         raise CheckError(
-                            f"* 解包要求 list/tuple，得到 {t}",
+                            f"* unpacking requires list/tuple, got {t}",
                             line=a.line, col=a.col)
             else:
                 self.check_expr(a)
@@ -1360,7 +1361,7 @@ class Checker:
         if fname in self.known_structs:
             if expr.args or expr.kwargs:
                 raise CheckError(
-                    f"struct '{fname}' 构造函数不接受参数",
+                    f"Struct '{fname}' constructor does not accept arguments",
                     line=expr.line, col=expr.col)
             return fname
         if fname == 'sizeof' and len(expr.args) == 1 \
@@ -1371,19 +1372,19 @@ class Checker:
             # 少量内置函数的简单类型检查
             if fname in ('pow',) and len(expr.args) != 2:
                 raise CheckError(
-                    "pow(base, exp) 需要 2 个参数",
+                    "pow(base, exp) requires 2 arguments",
                     line=expr.line, col=expr.col)
             if fname == 'new_buffer' and len(expr.args) != 1:
                 raise CheckError(
-                    "new_buffer(size) 需要 1 个参数",
+                    "new_buffer(size) requires 1 argument",
                     line=expr.line, col=expr.col)
             if fname == 'str_from_ptr' and len(expr.args) not in (1, 2):
                 raise CheckError(
-                    "str_from_ptr(ptr, len = -1) 需要 1 或 2 个参数",
+                    "str_from_ptr(ptr, len = -1) requires 1 or 2 arguments",
                     line=expr.line, col=expr.col)
             if fname == 'sizeof' and len(expr.args) != 1:
                 raise CheckError(
-                    "sizeof(x) 需要 1 个参数",
+                    "sizeof(x) requires 1 argument",
                     line=expr.line, col=expr.col)
             return None
 
@@ -1395,17 +1396,17 @@ class Checker:
         if dll_decl is not None:
             if expr.kwargs:
                 raise CheckError(
-                    f"dll_import 函数 '{fname}' 不支持关键字参数",
+                    f"dll_import function '{fname}' does not support keyword arguments",
                     line=expr.line, col=expr.col)
             if spread_pos or spread_kw:
                 raise CheckError(
-                    f"dll_import 函数 '{fname}' 不支持 * / ** 解包",
+                    f"dll_import function '{fname}' does not support * / ** unpacking",
                     line=expr.line, col=expr.col)
             if len(expr.args) != len(dll_decl.params):
                 raise CheckError(
-                    f"dll_import 函数 '{fname}' 需要 "
-                    f"{len(dll_decl.params)} 个参数，"
-                    f"但给了 {len(expr.args)} 个",
+                    f"dll_import function '{fname}' expects "
+                    f"{len(dll_decl.params)} arguments, "
+                    f"but got {len(expr.args)}",
                     line=expr.line, col=expr.col)
             for i, (arg, p) in enumerate(zip(expr.args, dll_decl.params)):
                 actual = self.check_expr(arg)
@@ -1413,8 +1414,8 @@ class Checker:
                 if expected in self.known_structs:
                     if actual not in ('dict', 'unknown', None):
                         raise CheckError(
-                            f"dll_import 函数 '{fname}' 参数 '{p['name']}' "
-                            f"需要 struct dict（{expected}）",
+                            f"dll_import function '{fname}' parameter '{p['name']}' "
+                            f"requires a struct dict ({expected})",
                             line=expr.line, col=expr.col)
                 elif expected not in ('cstr', 'ptr') and actual:
                     # dll_import 的 str/wstr 参数在运行时会从 VAL_STR（UTF-8）
@@ -1424,8 +1425,8 @@ class Checker:
                         continue
                     if not self.compatible(expected, actual):
                         self.warn(
-                            f"dll_import 函数 '{fname}' 参数 '{p['name']}' "
-                            f"期望 {expected}，得到 {actual}", expr)
+                            f"dll_import function '{fname}' parameter '{p['name']}': "
+                            f"expected {expected}, got {actual}", expr)
             return dll_decl.return_type
 
         sigs = self.function_signatures.get(fname)
@@ -1503,8 +1504,8 @@ class Checker:
             required, maximum = arity(sig)
             max_text = '∞' if maximum is None else str(maximum)
             raise CheckError(
-                f"调用 '{fname}' 参数数量不匹配: 需要 {required}..{max_text}"
-                f" 个，但给了 {supplied} 个",
+                f"Call to '{fname}' has a mismatched argument count: expected {required}..{max_text}"
+                f", but got {supplied}",
                 line=expr.line, col=expr.col)
 
         sig = candidates[0]
@@ -1549,8 +1550,8 @@ class Checker:
         else:
             if arg_types:
                 self.warn(
-                    f"调用 '{fname}' 没有完全匹配的重载，"
-                    f"将按第一个签名检查", expr)
+                    f"Call to '{fname}' has no fully matching overload; "
+                    f"checking against the first signature", expr)
             sig = candidates[0]
 
         ptypes = sig['param_types']
@@ -1563,21 +1564,21 @@ class Checker:
                 at = arg_types[i]
                 if not self.compatible(pos_types[i], at):
                     self.warn(
-                        f"调用 '{fname}' 第 {i+1} 个参数: 期望 "
-                        f"{pos_types[i]}，得到 {at}", expr)
+                        f"Call to '{fname}', argument {i+1}: expected "
+                        f"{pos_types[i]}, got {at}", expr)
         if not sig.get('has_kwargs'):
             for key, val_node in expr.kwargs:
                 if key not in pnames:
                     raise CheckError(
-                        f"调用 '{fname}' 未知关键字参数: '{key}'",
+                        f"Unknown keyword argument in call to '{fname}': '{key}'",
                         line=expr.line, col=expr.col)
                 idx = pnames.index(key)
                 if ptypes[idx]:
                     vt = kwarg_types.get(key, self.check_expr(val_node))
                     if not self.compatible(ptypes[idx], vt):
                         self.warn(
-                            f"调用 '{fname}' 关键字参数 '{key}': 期望 "
-                            f"{ptypes[idx]}，得到 {vt}", expr)
+                            f"Call to '{fname}', keyword argument '{key}': expected "
+                            f"{ptypes[idx]}, got {vt}", expr)
         return sig['return_type']
 
     @staticmethod

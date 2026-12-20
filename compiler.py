@@ -31,7 +31,7 @@ class CompileError(Exception):
         self.message = message
         self.node = node
         if node and hasattr(node, 'line'):
-            super().__init__(f"[行 {node.line}, 列 {node.col}] {message}")
+            super().__init__(f"[Line {node.line}, Col {node.col}] {message}")
         else:
             super().__init__(message)
 
@@ -304,7 +304,7 @@ class Compiler:
                     break
 
             if not module_path:
-                print(f"警告: 找不到模块 '{module_name}'")
+                print(f"Warning: module '{module_name}' not found")
                 return None
 
             # 读取并解析
@@ -314,7 +314,7 @@ class Compiler:
                 mod_program = mod_parser.parse()
             except (ParseError, LexerError) as e:
                 raise CompileError(
-                    f"模块 '{module_name}' ({module_path}) 解析失败: {e}")
+                    f"Failed to parse module '{module_name}' ({module_path}): {e}")
 
             # 本模块自己声明的类名（导入时这些类会被加前缀，
             # 模块内部 class A(B) 的基类引用也要同步改名）
@@ -564,13 +564,13 @@ class Compiler:
             return
         if isinstance(stmt, BreakStmt):
             if self.break_label is None:
-                raise CompileError("'break' 必须在循环内使用", stmt)
+                raise CompileError("'break' must be used inside a loop", stmt)
             self._emit_aot_cleanup(self.break_depth)
             self.emit('goto', self.break_label)
             return
         if isinstance(stmt, ContinueStmt):
             if self.continue_label is None:
-                raise CompileError("'continue' 必须在循环内使用", stmt)
+                raise CompileError("'continue' must be used inside a loop", stmt)
             self._emit_aot_cleanup(self.break_depth)
             self.emit('goto', self.continue_label)
             return
@@ -611,10 +611,10 @@ class Compiler:
         if isinstance(stmt, WithStmt):
             return self.compile_with(stmt)
         if isinstance(stmt, UsingStmt):
-            raise CompileError("using 只能在语句块中使用", stmt)
+            raise CompileError("using can only be used inside a statement block", stmt)
         if isinstance(stmt, ImportStmt):
             return
-        raise NotImplementedError(f"未实现的语句: {type(stmt).__name__}")
+        raise NotImplementedError(f"Unimplemented statement: {type(stmt).__name__}")
 
     def compile_stmt_int(self, stmt):
         if isinstance(stmt, ReturnStmt):
@@ -667,7 +667,7 @@ class Compiler:
         if isinstance(stmt, ExprStmt):
             self.compile_expr_int(stmt.expr)
             return
-        raise NotImplementedError(f"int_mode 不支持的语句: {type(stmt).__name__}")
+        raise NotImplementedError(f"Statement not supported in int_mode: {type(stmt).__name__}")
 
     # ---------- 定义 ----------
 
@@ -687,7 +687,7 @@ class Compiler:
             return
         if stmt.is_ref:
             raise CompileError(
-                "ref 已移除（ECL 0.1.0 新内存模型）；请直接用 a <- b 做深拷贝", stmt)
+                "ref has been removed (ECL 0.1.0 new memory model); use a <- b directly for a deep copy", stmt)
         if stmt.value is not None:
             src = self.compile_expr(stmt.value)
         else:
@@ -759,8 +759,8 @@ class Compiler:
         """把一个实参类型并进泛型占位符的具体类型。"""
         if actual in (None, 'any', 'unknown'):
             raise CompileError(
-                f"泛型函数 '{templ.name}' 不接受 {actual or '未知'} 类型，"
-                f"请使用具体的类型", node)
+                f"Generic function '{templ.name}' does not accept the type "
+                f"'{actual or 'unknown'}'; use a concrete type", node)
         if current is None:
             return actual
         if current == actual:
@@ -769,8 +769,8 @@ class Compiler:
             # int + float 混着传时按 float 特化
             return 'float'
         raise CompileError(
-            f"泛型函数 '{templ.name}' 的参数类型不一致: {current} 与 {actual}"
-            f"（同一个 {templ.type_param} 必须是同一种具体类型）", node)
+            f"Type mismatch in generic function '{templ.name}': {current} vs {actual}"
+            f" (the same {templ.type_param} must be the same concrete type)", node)
 
     def _substitute_types(self, node, tparam, concrete):
         """深拷贝出来的 AST 里，把所有 T 类型的字段替换成具体类型。"""
@@ -810,8 +810,8 @@ class Compiler:
             return spec_name, ret_type
         if root.specialize_depth >= self.GENERIC_MAX_DEPTH:
             raise CompileError(
-                f"泛型特化层级过深（超过 {self.GENERIC_MAX_DEPTH} 层）："
-                f"检查 '{fname}' 是否在泛型之间互相递归调用", node)
+                f"Generic specialization is nested too deeply (more than {self.GENERIC_MAX_DEPTH} levels): "
+                f"check whether '{fname}' calls itself recursively through generics", node)
         # 先登记再编函数体：函数体里递归调用自己时直接命中缓存
         root.specialized[key] = spec_name
         clone = copy.deepcopy(templ)
@@ -837,15 +837,15 @@ class Compiler:
         line, col = expr.line, expr.col
         if any(isinstance(a, Starred) for a in expr.args):
             raise CompileError(
-                f"泛型函数 '{fname}' 不支持 * / ** 解包", expr)
+                f"Generic function '{fname}' does not support * / ** unpacking", expr)
         args = [self.compile_expr(a) for a in expr.args]
         kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
         params = templ.params
         pnames = [p['name'] for p in params]
         if len(args) > len(params):
             raise CompileError(
-                f"调用泛型函数 '{fname}' 参数过多: 最多 {len(params)} 个，"
-                f"但给了 {len(args)} 个", expr)
+                f"Too many arguments in call to generic function '{fname}': at most {len(params)}, "
+                f"but got {len(args)}", expr)
         supplied = {}
         for i, src in enumerate(args):
             at = self.get_type(src) or self._static_type(expr.args[i])
@@ -853,14 +853,14 @@ class Compiler:
         for key, src in kwargs.items():
             if key not in pnames:
                 raise CompileError(
-                    f"调用泛型函数 '{fname}' 未知关键字参数: '{key}'", expr)
+                    f"Unknown keyword argument in call to generic function '{fname}': '{key}'", expr)
             kw_expr = next(v for k, v in expr.kwargs if k == key)
             supplied[pnames.index(key)] = \
                 self.get_type(src) or self._static_type(kw_expr)
         for i, p in enumerate(params):
             if i not in supplied and p.get('default') is None:
                 raise CompileError(
-                    f"调用泛型函数 '{fname}' 缺少参数 '{p['name']}'", expr)
+                    f"Missing argument '{p['name']}' in call to generic function '{fname}'", expr)
         concrete = None
         for i, at in supplied.items():
             if params[i].get('type') != templ.type_param:
@@ -868,13 +868,13 @@ class Compiler:
             concrete = self._merge_generic_type(templ, concrete, at, expr)
         if concrete is None:
             raise CompileError(
-                f"泛型函数 '{fname}' 无法推断 {templ.type_param} 的具体类型："
-                f"至少需要一个 {templ.type_param} 类型的实参", expr)
+                f"Cannot infer a concrete type for {templ.type_param} in generic function '{fname}': "
+                f"at least one argument of type {templ.type_param} is required", expr)
         if concrete not in templ.type_whitelist:
             raise CompileError(
-                f"泛型函数 '{fname}' 不支持类型 '{concrete}'"
-                f"（{templ.type_param} 允许: "
-                f"{', '.join(templ.type_whitelist)}）", expr)
+                f"Generic function '{fname}' does not support type '{concrete}'"
+                f" ({templ.type_param} allows: "
+                f"{', '.join(templ.type_whitelist)})", expr)
         spec_name, ret_type = self._specialize_generic(
             fname, templ, concrete, expr)
         # 实参按特化后的参数类型做一次转换（T 已经变成具体类型）：
@@ -1233,7 +1233,7 @@ class Compiler:
 
     def compile_func_def(self, stmt):
         if stmt.is_generic:
-            raise CompileError("泛型函数只能在顶层定义", stmt)
+            raise CompileError("Generic functions can only be defined at top level", stmt)
         is_generator = contains_yield(stmt.body)
         if is_generator:
             self.func_names.add(stmt.name)
@@ -1813,7 +1813,7 @@ class Compiler:
             eq_t = self.new_temp('bool')
             self.emit('eq', eq_t, length, const_int(len(targets)))
             self.emit('if_goto', eq_t, ok)
-            raise_msg("ValueError: 赋值解包元素数量不匹配")
+            raise_msg("ValueError: Unpacking assignment element count mismatch")
             self.emit_label(ok)
             for i, (name, _) in enumerate(targets):
                 item = self.new_temp()
@@ -1828,7 +1828,7 @@ class Compiler:
             self.emit('lt', lt_t, length, const_int(need))
             nxt = self.new_label()
             self.emit('if_not_goto', lt_t, nxt)
-            raise_msg("ValueError: 赋值解包元素不足")
+            raise_msg("ValueError: Not enough elements to unpack")
             self.emit_label(nxt)
             self.emit_label(ok)
             for i, (name, _) in enumerate(pre):
@@ -1901,7 +1901,7 @@ class Compiler:
             t = self.new_temp('bool')
             self.emit('is_type', t, value_src, pattern.type_name)
             return t
-        raise CompileError(f"未知 match 模式: {type(pattern).__name__}")
+        raise CompileError(f"Unknown match pattern: {type(pattern).__name__}")
 
     def compile_match(self, stmt):
         value_src = self.compile_expr(stmt.value)
@@ -2040,7 +2040,7 @@ class Compiler:
             '>>': ('__rshift__', '__rrshift__', 'rshift'),
         }
         if op not in method_map:
-            raise CompileError(f"未知二元运算符: {op}", expr)
+            raise CompileError(f"Unknown binary operator: {op}", expr)
         m, rm, native = method_map[op]
         return self._compile_binary_with_magic(lt, rt, m, rm, native,
                                                lt_type, rt_type, result_type)
@@ -2107,7 +2107,7 @@ class Compiler:
         try:
             program = Parser(split_token(source)).parse()
         except Exception as e:
-            raise CompileError(f"code 字符串编译失败: {e}")
+            raise CompileError(f"Failed to compile code string: {e}")
         root = self._root()
         root.code_counter += 1
         name = f"__code_{root.code_counter}"
@@ -2200,17 +2200,17 @@ class Compiler:
             if self._class_has_method(name, '__exec__'):
                 return self.compile_expr(expr.desugar())
             raise CompileError(
-                f"@@{name}(...) 的 __asm__ 是编译期内联，只有 AOT 编译"
-                "（--target asm/exe/dll）支持；解释执行请同时实现 __exec__",
+                f"__asm__ on @@{name}(...) is compile-time inline and is only supported by AOT compilation"
+                " (--target asm/exe/dll); for interpreted execution, also implement __exec__",
                 expr)
         if expr.kwargs:
             raise CompileError(
-                f"@@{name}(...) 的 __asm__ 内联不支持关键字参数", expr)
+                f"__asm__ inline on @@{name}(...) does not support keyword arguments", expr)
         args = []
         for a in expr.args:
             if isinstance(a, Starred):
                 raise CompileError(
-                    f"@@{name}(...) 的 __asm__ 内联不支持 * / ** 解包", expr)
+                    f"__asm__ inline on @@{name}(...) does not support * / ** unpacking", expr)
             args.append(self.compile_expr(a))
         t = self.new_temp('none')
         self.emit('asm_call', t, name, args)
@@ -2267,7 +2267,7 @@ class Compiler:
             elif expr.op in ('!', 'not'):
                 self.emit('not', t, src)
             else:
-                raise CompileError(f"未知一元运算符: {expr.op}", expr)
+                raise CompileError(f"Unknown unary operator: {expr.op}", expr)
             return t
 
         if isinstance(expr, IsCheck):
@@ -2613,7 +2613,7 @@ class Compiler:
             self._emit_store(expr.right, lt)
             return lt
 
-        raise NotImplementedError(f"未实现的表达式: {type(expr).__name__}")
+        raise NotImplementedError(f"Unimplemented expression: {type(expr).__name__}")
 
     def _const_str(self, s):
         t = self.new_temp('str')
@@ -2724,11 +2724,11 @@ class Compiler:
     def compile_expr_int(self, expr):
         if isinstance(expr, ExternalExec):
             raise CompileError(
-                "int_mode 不支持 @@ 外部语言执行", expr)
+                "int_mode does not support @@ external language execution", expr)
 
         if isinstance(expr, YieldExpr):
             raise CompileError(
-                "int_mode 不支持 yield（生成器不能做 int 特化）", expr)
+                "int_mode does not support yield (generators cannot be int-specialized)", expr)
 
         if isinstance(expr, Literal):
             if isinstance(expr.value, bool):
@@ -2763,7 +2763,7 @@ class Compiler:
                 t = self.new_temp('int')
                 self.emit('int_or', t, lt, rt)
                 return ('tmp', t)
-            raise CompileError(f"int_mode 不支持的二元运算符: {op}", expr)
+            raise CompileError(f"Binary operator not supported in int_mode: {op}", expr)
 
         if isinstance(expr, Unary):
             src = self.compile_expr_int(expr.right)
@@ -2773,12 +2773,12 @@ class Compiler:
             elif expr.op == 'not':
                 self.emit('int_not', t, src)
             else:
-                raise CompileError(f"int_mode 不支持的一元运算符: {expr.op}", expr)
+                raise CompileError(f"Unary operator not supported in int_mode: {expr.op}", expr)
             return ('tmp', t)
 
         if isinstance(expr, IsCheck):
             raise CompileError(
-                "int_mode 不支持 is 判断（请把函数改成普通返回类型）", expr)
+                "int_mode does not support is checks (change the function to a normal return type)", expr)
 
         if isinstance(expr, IfExpr):
             cond = self.compile_expr_int(expr.condition)
@@ -2810,6 +2810,6 @@ class Compiler:
                     self.emit('int_call', t, fname, args)
                     return ('tmp', t)
             raise CompileError(
-                "int_mode 不支持的调用（只支持递归调用自身）", expr)
+                "Unsupported call in int_mode (only recursive calls to itself are supported)", expr)
 
-        raise CompileError(f"int_mode 不支持的表达式: {type(expr).__name__}", expr)
+        raise CompileError(f"Expression not supported in int_mode: {type(expr).__name__}", expr)

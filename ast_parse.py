@@ -67,9 +67,9 @@ class Parser:
     def expect(self, type_, value=None):
         tok = self.current()
         if not tok or tok.type != type_ or (value is not None and tok.value != value):
-            expected = f"'{value}'" if value is not None else f"类型 {type_}"
-            actual = f"'{tok.value}'" if tok else "文件末尾"
-            self.error(f"期望 {expected}，但得到 {actual}", tok)
+            expected = f"'{value}'" if value is not None else f"type {type_}"
+            actual = f"'{tok.value}'" if tok else "end of file"
+            self.error(f"Expected {expected}, but got {actual}", tok)
         return self.advance()
 
     def match(self, type_, value=None):
@@ -93,18 +93,18 @@ class Parser:
             # 顶层多余的 end：直接报语法错误（using 不需要 end），
             # 否则 parse_statement() 返回 None 但位置不前进，会死循环。
             if self.match('KEYWORD', 'end'):
-                self.error("多余的 'end' ", self.current())
+                self.error("Unexpected 'end' ", self.current())
             before = self.pos
             stmt = self.parse_statement()
             if self.pos == before:
-                self.error("无法继续解析", self.current())
+                self.error("Unable to continue parsing", self.current())
             if stmt is not None:
                 if isinstance(stmt, FuncDefStmt) and stmt.is_generic:
                     # 泛型模板单独存放：普通函数列表里看不到它，
                     # 编译期按实参类型特化成 f__int 之类的普通函数。
                     if stmt.name in self.generic_templates:
                         self.error(
-                            f"泛型模板 '{stmt.name}' 重复声明", stmt)
+                            f"Duplicate declaration of generic template '{stmt.name}'", stmt)
                     self.generic_templates[stmt.name] = stmt
                 else:
                     stmts.append(stmt)
@@ -128,11 +128,11 @@ class Parser:
             self.advance()
             inner = self.parse_statement()
             if inner is None:
-                self.error("public/private 修饰符后缺少声明", tok)
+                self.error("Missing declaration after public/private modifier", tok)
             if hasattr(inner, 'visibility'):
                 inner.visibility = vis
                 return inner
-            self.error("public/private 只能修饰声明", tok)
+            self.error("public/private can only modify declarations", tok)
 
         # 赋值解包: a, *rest <- [1, 2, 3]
         unpack = self.try_parse_unpack_assign()
@@ -278,10 +278,10 @@ class Parser:
 
             stars = [t for t in targets if t.is_star]
             if len(stars) > 1:
-                self.error("赋值解包中 *name 只能出现一次", start)
+                self.error("*name can appear only once in unpacking assignment", start)
             names = [t.name for t in targets]
             if len(set(names)) != len(names):
-                self.error("赋值解包中存在重复变量名", start)
+                self.error("Duplicate variable names in unpacking assignment", start)
             return UnpackAssignStmt(targets, value,
                                     line=start.line, col=start.col)
         except ParseError:
@@ -493,7 +493,7 @@ class Parser:
                 if rt and rt.type in ('IDENTIFIER', 'TYPE', 'KEYWORD'):
                     return_type = self.advance().value
                 else:
-                    self.error("期望返回值类型", rt)
+                    self.error("Expected return type", rt)
 
             if not self.match('SYMBOL', '<-'):
                 self.pos = saved
@@ -604,7 +604,7 @@ class Parser:
             if self.match('SYMBOL', ','):
                 self.advance()
             elif not self.match('SYMBOL', ')'):
-                self.error("期望 ',' 或 ')'", self.current())
+                self.error("Expected ',' or ')'", self.current())
 
         self.expect('SYMBOL', ')')
 
@@ -616,7 +616,7 @@ class Parser:
             if rt and rt.type in ('IDENTIFIER', 'TYPE', 'KEYWORD'):
                 return_type = self.advance().value
             else:
-                self.error("期望返回值类型", rt)
+                self.error("Expected return type", rt)
 
         self.expect('SYMBOL', ':')
 
@@ -664,20 +664,20 @@ class Parser:
         while not self.match('SYMBOL', ']'):
             tok = self.current()
             if not self._is_type_token(tok):
-                self.error("泛型白名单里需要类型名（如 int / float / 类名）", tok)
+                self.error("Generic whitelist requires a type name (e.g. int / float / class name)", tok)
             if tok.value in ('any', 'unknown', 'none', 'null'):
-                self.error(f"泛型白名单不能使用 '{tok.value}'（必须是具体类型）",
+                self.error(f"Generic whitelist cannot use '{tok.value}' (must be a concrete type)",
                            tok)
             if tok.value in whitelist:
-                self.error(f"泛型白名单里 '{tok.value}' 重复", tok)
+                self.error(f"Generic whitelist contains duplicate '{tok.value}'", tok)
             whitelist.append(self.advance().value)
             if self.match('SYMBOL', ','):
                 self.advance()
             elif not self.match('SYMBOL', ']'):
-                self.error("期望 ',' 或 ']'", self.current())
+                self.error("Expected ',' or ']'", self.current())
         self.advance()          # ']'
         if not whitelist:
-            self.error("泛型白名单不能为空", first)
+            self.error("Generic whitelist cannot be empty", first)
         return first.value, whitelist
 
     def parse_struct(self):
@@ -689,7 +689,7 @@ class Parser:
         while not self.match('KEYWORD', 'end') and not self.match('EOF'):
             tok = self.current()
             if not self._is_type_token(tok):
-                self.error("struct 字段需要类型名", tok)
+                self.error("struct field requires a type name", tok)
             type_name = self.advance().value
             field_name = self.expect('IDENTIFIER')
             fields.append(StructField(type_name, field_name.value,
@@ -719,7 +719,7 @@ class Parser:
                 modifier = self.advance().value
         type_tok = self.current()
         if not self._is_type_token(type_tok):
-            self.error("dll_import 参数需要类型名", type_tok)
+            self.error("dll_import parameter requires a type name", type_tok)
         type_name = self.advance().value
         while self.match('SYMBOL', '*'):
             self.advance()
@@ -754,7 +754,7 @@ class Parser:
                 self.advance()
                 rt = self.current()
                 if not self._is_type_token(rt):
-                    self.error("dll_import 返回类型错误", rt)
+                    self.error("Invalid dll_import return type", rt)
                 ret_type = self.advance().value
             funcs.append(DllFuncDecl(
                 name.value, params, ret_type, visibility,
@@ -865,7 +865,7 @@ class Parser:
         elif self.match('SYMBOL', '..'):
             self.advance()
         else:
-            self.error("期望 '..' 或 '..='", self.current())
+            self.error("Expected '..' or '..='", self.current())
         # 1..10+2：终点 10，步长 2（先乘除层，再处理 +step）
         right = self.parse_mul_expr()
         step = None
@@ -1033,7 +1033,7 @@ class Parser:
     def parse_match_pattern(self):
         tok = self.current()
         if tok is None:
-            self.error("match 缺少 case 模式")
+            self.error("Missing case pattern in match")
 
         # 通配
         if tok.type == 'IDENTIFIER' and tok.value == '_':
@@ -1063,7 +1063,7 @@ class Parser:
     def parse_match_literal(self):
         tok = self.current()
         if tok is None:
-            self.error("match 字面量模式缺失")
+            self.error("Missing literal pattern in match")
         sign = 1
         if tok.type == 'SYMBOL' and tok.value == '-':
             self.advance()
@@ -1082,7 +1082,7 @@ class Parser:
             return {'True': True, 'False': False,
                     'true': True, 'false': False,
                     'none': None, 'null': NULL}[tok.value]
-        self.error("case 后只能跟字面量/类型/`_`/多值", tok)
+        self.error("case must be followed by a literal, a type, `_`, or multiple values", tok)
 
     def parse_using(self):
         start = self.current()
@@ -1116,7 +1116,7 @@ class Parser:
         name = self.expect('IDENTIFIER')
         if not self.match('SYMBOL', '('):
             self.error(
-                "@@ 后面必须紧跟 (代码字符串)，例如 @@py_py(code)", name)
+                "@@ must be immediately followed by (code string), e.g. @@py_py(code)", name)
         args, kwargs = self.parse_call_arguments()
         node = ExternalExec(name.value, args, kwargs,
                             line=start.line, col=start.col)
@@ -1183,7 +1183,7 @@ class Parser:
             if isinstance(left, (Variable, Attribute, Subscript)):
                 return Assign(left, right, is_ref=False,
                               line=op_tok.line, col=op_tok.col)
-            self.error("赋值左侧必须是变量或属性", op_tok)
+            self.error("Assignment target must be a variable or attribute", op_tok)
 
         if self.match('SYMBOL', '<->'):
             op_tok = self.advance()
@@ -1191,7 +1191,7 @@ class Parser:
             if isinstance(left, Variable) and isinstance(right, Variable):
                 return Swap(left.name, right.name,
                             line=op_tok.line, col=op_tok.col)
-            self.error("交换操作需要两个变量", op_tok)
+            self.error("Swap operation requires two variables", op_tok)
 
         return left
 
@@ -1235,7 +1235,7 @@ class Parser:
                                                          'KEYWORD') \
                         or name_tok.value in ('is', 'not'):
                     self.error(
-                        "is 后面必须是类型名（int / str / none / 类名 等）",
+                        "Expected a type name after is (int / str / none / class name, etc.)",
                         name_tok)
                 self.advance()
                 left = IsCheck(left, name_tok.value, negate,
@@ -1322,7 +1322,7 @@ class Parser:
     def parse_primary(self):
         tok = self.current()
         if tok is None:
-            self.error("意外的文件末尾")
+            self.error("Unexpected end of file")
 
         # @@flat_class(code)：外部语言执行（纯语法糖）
         if tok.type == 'SYMBOL' and tok.value == '@':
@@ -1402,7 +1402,7 @@ class Parser:
         if tok.type == 'INTERP_STRING':
             self.advance()
             return self._parse_interp_string(tok.value, tok.line, tok.col)
-        self.error(f"意外的 token: {tok.type} {tok.value!r}", tok)
+        self.error(f"Unexpected token: {tok.type} {tok.value!r}", tok)
 
     def _parse_interp_string(self, segments, line, col):
         """把插值字符串的 segments 拆成 Binary('+', ...) 拼接"""
@@ -1421,7 +1421,7 @@ class Parser:
                 try:
                     expr = sub_parser.parse_expr()
                 except ParseError as e:
-                    self.error(f"插值表达式语法错误: {e}", self.current())
+                    self.error(f"Interpolation expression syntax error: {e}", self.current())
                 parts.append(Call(
                     Variable('str', line=sline, col=scol),
                     [expr], [], line=sline, col=scol))

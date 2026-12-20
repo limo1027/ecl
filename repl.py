@@ -131,7 +131,7 @@ class ECLRepl:
             return False
         dt = (time.perf_counter() - t0) * 1000
         if dt > 100:
-            print(f"  # 耗时 {dt:.0f}ms")
+            print(f"  # took {dt:.0f}ms")
         return True
 
     def print_error(self, e):
@@ -162,26 +162,26 @@ class ECLRepl:
         if s == "clear":
             self.run_fragment = build_default_runner()
             self.session_log.clear()
-            print("# 会话已清空")
+            print("# Session cleared")
             return True
 
         if s.startswith("save"):
             parts = s.split(maxsplit=1)
             if len(parts) < 2:
-                print('# 用法: save "文件名.ecl"')
+                print('# Usage: save "filename.ecl"')
                 return True
             fname = parts[1].strip().strip('"').strip("'")
             if not fname.endswith(".ecl"):
                 fname += ".ecl"
             with open(fname, "w", encoding="utf-8") as f:
                 f.write("\n".join(self.session_log) + "\n")
-            print(f"# 已保存 {len(self.session_log)} 条语句到 {fname}")
+            print(f"# Saved {len(self.session_log)} statements to {fname}")
             return True
 
         if s.startswith("load"):
             parts = s.split(maxsplit=1)
             if len(parts) < 2:
-                print('# 用法: load "文件名.ecl"')
+                print('# Usage: load "filename.ecl"')
                 return True
             fname = parts[1].strip().strip('"').strip("'")
             if not os.path.exists(fname):
@@ -191,14 +191,14 @@ class ECLRepl:
                 src = f.read()
             # 整文件一次编译执行(保持文件语义),成功后状态保留
             if self.execute(src):
-                print(f"# {fname} 执行成功,会话状态已更新")
+                print(f"# {fname} executed successfully, session state updated")
                 self.session_log.append(f'load "{fname}"')
             return True
 
         if s.startswith("timeit"):
             expr = s[len("timeit"):].strip()
             if not expr:
-                print("# 用法: timeit <表达式>")
+                print("# Usage: timeit <expression>")
                 return True
             n = 100
             t0 = time.perf_counter()
@@ -206,7 +206,7 @@ class ECLRepl:
                 if not self.execute(expr):
                     return True
             dt = (time.perf_counter() - t0) / n * 1000
-            print(f"# 平均 {dt:.3f}ms/次 ({n} 次)")
+            print(f"# Average {dt:.3f}ms/run ({n} runs)")
             return True
 
         if s in ("?", "help", "help()"):
@@ -237,19 +237,19 @@ class ECLRepl:
 
     def print_repl_help(self):
         print(f"""
-ECL {ECL_VERSION} REPL 帮助
+ECL {ECL_VERSION} REPL Help
 ────────────────────────
-- 表达式回车执行,print 查看结果
-- def/class/if/while/for/match/try 开头自动进入多行模式,以 end 结束
-- Ctrl+C 取消当前行/块,会话保留
-命令:
-  save "f.ecl"    保存本次会话成功语句
-  load "f.ecl"    执行文件,状态保留
-  timeit <expr>   表达式计时(100 次平均)
-  ?x              执行 x 并显示
-  dir()           列出当前全局(交给解释器执行)
-  clear           清空会话
-  exit / quit     退出
+- Press Enter to execute an expression; use print to view results
+- Lines starting with def/class/if/while/for/match/try enter multiline mode; end with end
+- Ctrl+C cancels the current line/block; session state is preserved
+Commands:
+  save "f.ecl"    Save successful statements from this session
+  load "f.ecl"    Execute a file and keep state
+  timeit <expr>   Time an expression (average over 100 runs)
+  ?x              Execute x and display it
+  dir()           List current globals (handled by the interpreter)
+  clear           Clear the session
+  exit / quit     Exit
 """)
 
     # ---------- 执行一条/一块 ----------
@@ -262,7 +262,7 @@ ECL {ECL_VERSION} REPL 帮助
         session = self._make_prompt()
 
         print(f"ECL {ECL_VERSION} (repl) on {sys.platform}")
-        print("输入 help 查看帮助, exit 退出")
+        print("Type help for help, exit to quit")
 
         while True:
             try:
@@ -281,7 +281,7 @@ ECL {ECL_VERSION} REPL 帮助
                 if self.try_command(line):
                     continue
             except SystemExit:
-                print("再见!")
+                print("Goodbye!")
                 break
 
             if line_opens_block(line):
@@ -291,11 +291,11 @@ ECL {ECL_VERSION} REPL 帮助
                     try:
                         more = session(self.PS2)
                     except KeyboardInterrupt:
-                        print("\n# 块已取消")
+                        print("\n# Block cancelled")
                         cancelled = True
                         break
                     except EOFError:
-                        print("\n# 块未闭合,已取消")
+                        print("\n# Block not closed; cancelled")
                         cancelled = True
                         break
                     buf.append(more)
@@ -346,9 +346,9 @@ def main(run_fragment=None):
         if os.path.exists(fname):
             with open(fname, "r", encoding="utf-8") as f:
                 repl.execute(f.read())
-            print(f"# 已载入 {fname}")
+            print(f"# Loaded {fname}")
         else:
-            print(f"# 找不到 {fname}")
+            print(f"# File not found: {fname}")
 
     repl.repl()
 

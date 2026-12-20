@@ -130,13 +130,13 @@ def _write_val(f, v):
             _write_val(f, val)
     else:
         raise EclcFormatError(
-            f"IR 缓存不支持的类型: {type(v).__name__} (值: {v!r})")
+            f"IR cache does not support type: {type(v).__name__} (value: {v!r})")
 
 
 def _read_val(f):
     tag_b = f.read(1)
     if not tag_b:
-        raise EclcFormatError("IR 数据意外结束")
+        raise EclcFormatError("Unexpected end of IR data")
     tag = tag_b[0]
 
     if tag == TAG_NONE:
@@ -146,85 +146,85 @@ def _read_val(f):
     if tag == TAG_BOOL:
         b = f.read(1)
         if not b:
-            raise EclcFormatError("bool 数据截断")
+            raise EclcFormatError("bool data truncated")
         return bool(b[0])
     if tag == TAG_INT:
         b = f.read(8)
         if len(b) != 8:
-            raise EclcFormatError("int 数据截断")
+            raise EclcFormatError("int data truncated")
         return struct.unpack('<q', b)[0]
     if tag == TAG_FLOAT:
         b = f.read(8)
         if len(b) != 8:
-            raise EclcFormatError("float 数据截断")
+            raise EclcFormatError("float data truncated")
         return struct.unpack('<d', b)[0]
     if tag == TAG_WSTR:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("wstr 长度截断")
+            raise EclcFormatError("wstr length truncated")
         n = struct.unpack('<I', b)[0]
         s = f.read(n)
         if len(s) != n:
-            raise EclcFormatError("wstr 内容截断")
+            raise EclcFormatError("wstr content truncated")
         return WStr(s.decode('utf-8'))
     if tag == TAG_STR:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("str 长度截断")
+            raise EclcFormatError("str length truncated")
         n = struct.unpack('<I', b)[0]
         s = f.read(n)
         if len(s) != n:
-            raise EclcFormatError("str 内容截断")
+            raise EclcFormatError("str content truncated")
         try:
             return s.decode('utf-8')
         except UnicodeDecodeError as e:
-            raise EclcFormatError(f"str 不是合法 UTF-8: {e}")
+            raise EclcFormatError(f"str is not valid UTF-8: {e}")
     if tag == TAG_DECIMAL:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("decimal 长度截断")
+            raise EclcFormatError("decimal length truncated")
         n = struct.unpack('<I', b)[0]
         s = f.read(n)
         if len(s) != n:
-            raise EclcFormatError("decimal 内容截断")
+            raise EclcFormatError("decimal content truncated")
         try:
             return Decimal(s.decode('ascii'))
         except Exception as e:
-            raise EclcFormatError(f"decimal 内容非法: {e}")
+            raise EclcFormatError(f"invalid decimal content: {e}")
     if tag == TAG_I64:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("i64 长度截断")
+            raise EclcFormatError("i64 length truncated")
         n = struct.unpack('<I', b)[0]
         s = f.read(n)
         if len(s) != n:
-            raise EclcFormatError("i64 内容截断")
+            raise EclcFormatError("i64 content truncated")
         return I64(int(s.decode('ascii')))
     if tag == TAG_BIGINT:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("bigint 长度截断")
+            raise EclcFormatError("bigint length truncated")
         n = struct.unpack('<I', b)[0]
         s = f.read(n)
         if len(s) != n:
-            raise EclcFormatError("bigint 内容截断")
+            raise EclcFormatError("bigint content truncated")
         return int(s.decode('ascii'))
     if tag == TAG_TUPLE:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("tuple 长度截断")
+            raise EclcFormatError("tuple length truncated")
         n = struct.unpack('<I', b)[0]
         return tuple(_read_val(f) for _ in range(n))
     if tag == TAG_LIST:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("list 长度截断")
+            raise EclcFormatError("list length truncated")
         n = struct.unpack('<I', b)[0]
         return [_read_val(f) for _ in range(n)]
     if tag == TAG_DICT:
         b = f.read(4)
         if len(b) != 4:
-            raise EclcFormatError("dict 长度截断")
+            raise EclcFormatError("dict length truncated")
         n = struct.unpack('<I', b)[0]
         d = {}
         for _ in range(n):
@@ -233,7 +233,7 @@ def _read_val(f):
             d[k] = val
         return d
 
-    raise EclcFormatError(f"未知 TAG: {tag}")
+    raise EclcFormatError(f"Unknown TAG: {tag}")
 
 
 # ============================================================
@@ -257,7 +257,7 @@ def save_eclc(path, ir, exc, aot_mode, src_hash, release=False):
     release:  AOT release 构建（不带 pos 指令），写进 flags bit1 以便区分缓存
     """
     if not isinstance(src_hash, (bytes, bytearray)) or len(src_hash) != 32:
-        raise ValueError("src_hash 必须是 32 字节 bytes")
+        raise ValueError("src_hash must be 32 bytes")
     with open(path, 'wb') as f:
         _write_eclc_to(f, ir, exc, aot_mode, bytes(src_hash), release)
 
@@ -265,12 +265,12 @@ def save_eclc(path, ir, exc, aot_mode, src_hash, release=False):
 def _read_eclc_header(f):
     hdr = f.read(HEADER_SIZE)
     if len(hdr) < HEADER_SIZE:
-        raise EclcFormatError("缓存头不完整")
+        raise EclcFormatError("Incomplete cache header")
     magic, ver, flags, src_hash, ir_len, exc_len = struct.unpack(
         HEADER_FMT, hdr)
     if magic != MAGIC:
         raise EclcFormatError(
-            f"缓存 magic 错误: {magic!r}，期望 {MAGIC!r}")
+            f"Bad cache magic: {magic!r}, expected {MAGIC!r}")
     return ver, flags, src_hash, ir_len, exc_len
 
 
@@ -285,25 +285,25 @@ def read_eclc(path, expected_aot_mode=None, expected_release=None):
 
         if ver != IR_VERSION:
             raise EclcFormatError(
-                f"缓存版本 {ver} 不匹配当前 IR_VERSION {IR_VERSION}")
+                f"Cache version {ver} does not match current IR_VERSION {IR_VERSION}")
 
         aot_mode = bool(flags & 1)
         release = bool(flags & 2)
         if expected_aot_mode is not None and aot_mode != expected_aot_mode:
             raise EclcFormatError(
-                f"缓存模式不匹配: 文件里 aot_mode={aot_mode}，"
-                f"期望 {expected_aot_mode}")
+                f"Cache mode mismatch: file has aot_mode={aot_mode}, "
+                f"expected {expected_aot_mode}")
         if expected_release is not None and release != expected_release:
             raise EclcFormatError(
-                f"缓存构建模式不匹配: 文件里 release={release}，"
-                f"期望 {expected_release}")
+                f"Cache build mode mismatch: file has release={release}, "
+                f"expected {expected_release}")
 
         ir = []
         for _ in range(ir_len):
             op = _read_val(f)
             if not isinstance(op, tuple):
                 raise EclcFormatError(
-                    f"IR 指令不是 tuple: {type(op).__name__}")
+                    f"IR instruction is not a tuple: {type(op).__name__}")
             ir.append(op)
 
         exc = []
@@ -311,13 +311,13 @@ def read_eclc(path, expected_aot_mode=None, expected_release=None):
             entry = _read_val(f)
             if not isinstance(entry, dict):
                 raise EclcFormatError(
-                    f"exception_table 条目不是 dict: {type(entry).__name__}")
+                    f"exception_table entry is not a dict: {type(entry).__name__}")
             exc.append(entry)
 
         # 检查文件尾没有多余数据
         tail = f.read(1)
         if tail:
-            raise EclcFormatError("缓存文件尾有多余数据")
+            raise EclcFormatError("Cache file has trailing data")
 
     return ir, exc, aot_mode, src_hash
 
@@ -388,7 +388,7 @@ def _val_to_text(v):
             f'{_val_to_text(k)}: {_val_to_text(val)}'
             for k, val in items) + '}'
     raise EclcFormatError(
-        f"文本 dump 不支持的类型: {type(v).__name__}")
+        f"Text dump does not support type: {type(v).__name__}")
 
 
 def _text_to_val(node):
@@ -421,14 +421,14 @@ def _flatten_ir(ir, prefix=''):
         name = f'{prefix}{i}' if not prefix else f'{prefix}.{i}'
         if op[0] == 'func':
             _, fname, sub_code, params, varargs, kwargs, ret, defaults = op
-            flat_head = ('func', fname, f'<code {len(sub_code)} 条>',
+            flat_head = ('func', fname, f'<code {len(sub_code)} items>',
                          params, varargs, kwargs, ret, defaults)
             out.append((name, flat_head))
             out.extend(_flatten_ir(sub_code, prefix=name))
         elif op[0] == 'method_func':
             _, cls_name, mname, sub_code, params, varargs, kwargs, ret, defaults = op
             flat_head = ('method_func', cls_name, mname,
-                         f'<code {len(sub_code)} 条>',
+                         f'<code {len(sub_code)} items>',
                          params, varargs, kwargs, ret, defaults)
             out.append((name, flat_head))
             out.extend(_flatten_ir(sub_code, prefix=name))
@@ -451,7 +451,7 @@ def _unflatten_ir(flat):
         while stack and stack[-1][0] >= depth:
             stack.pop()
         if not stack:
-            raise EclcFormatError(f"flat IR 名称层级错误: {name!r}")
+            raise EclcFormatError(f"Flat IR name hierarchy error: {name!r}")
         parent_depth, parent_list, parent_name = stack[-1]
 
         if op[0] in ('func', 'method_func'):
@@ -523,7 +523,7 @@ def dump_eclc_pretty(cache_path):
         if children:
             op[idx] = f'<code {children[0]}~{children[-1]}>'
         else:
-            op[idx] = '<code 空>'
+            op[idx] = '<code empty>'
         return _val_to_text(tuple(op))
 
     lines = [f"# ECLC v{IR_VERSION} mode={'aot' if aot_mode else 'interp'} "
@@ -566,30 +566,30 @@ def load_eclc_text(text, aot_mode, src_hash, flat=False):
 
         if section is None:
             raise EclcFormatError(
-                f"第 {line_no} 行: 不在任何 section 内: {stripped!r}")
+                f"Line {line_no}: not inside any section: {stripped!r}")
 
         if section == 'ir_flat':
             if ':' not in stripped:
                 raise EclcFormatError(
-                    f"第 {line_no} 行: flat IR 格式错误: {stripped!r}")
+                    f"Line {line_no}: flat IR format error: {stripped!r}")
             name, expr_text = stripped.split(':', 1)
             flat_entries.append((name.strip(), expr_text.strip()))
         elif section == 'ir':
             if ':' not in stripped:
                 raise EclcFormatError(
-                    f"第 {line_no} 行: IR 格式错误: {stripped!r}")
+                    f"Line {line_no}: IR format error: {stripped!r}")
             _, expr_text = stripped.split(':', 1)
             ir.append(_parse_text_expr(expr_text.strip(), line_no))
         elif section == 'exc':
             if ':' not in stripped:
                 raise EclcFormatError(
-                    f"第 {line_no} 行: exception_table 格式错误: {stripped!r}")
+                    f"Line {line_no}: exception_table format error: {stripped!r}")
             _, expr_text = stripped.split(':', 1)
             exc.append(_parse_text_expr(expr_text.strip(), line_no))
 
     if flat:
         if not flat_entries:
-            raise EclcFormatError("flat 模式下没有读到 IR 条目")
+            raise EclcFormatError("No IR entries read in flat mode")
         # flat_entries 的 name 来自 dump 的编号，但 load 只关心层级，
         # 重新按顺序组树
         parsed = []
@@ -606,19 +606,19 @@ def _parse_text_expr(expr_text, line_no):
     if expr_text.startswith('(') and '<code ' in expr_text:
         # 用正则把 <code N 条> 替换成 None 再解析
         import re
-        safe = re.sub(r"'<code \d+ 条>'", 'None', expr_text)
+        safe = re.sub(r"'<code \d+ items>'", 'None', expr_text)
         try:
             node = ast.literal_eval(safe)
         except (ValueError, SyntaxError) as e:
             raise EclcFormatError(
-                f"第 {line_no} 行: 无法解析: {expr_text!r} ({e})")
+                f"Line {line_no}: could not parse: {expr_text!r} ({e})")
         return node
 
     try:
         node = ast.literal_eval(expr_text)
     except (ValueError, SyntaxError) as e:
         raise EclcFormatError(
-            f"第 {line_no} 行: 无法解析: {expr_text!r} ({e})")
+            f"Line {line_no}: could not parse: {expr_text!r} ({e})")
     return _text_to_val(node)
 
 

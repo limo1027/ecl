@@ -42,21 +42,21 @@ class C:
     end
 end
 
-check("字面量默认值 + None 大写别名", f1(1) == none and f1(1, 2) == 2)
-check("表达式默认值", f2(1) == 11)
-check("表达式默认值可被显式覆盖", f2(1, 99) == 99)
-check("多个默认值", f3(1) == "20x" and f3(1, 5) == "5x")
-check("带类型的表达式默认值", f4(1) == 16 and f4(1, 1) == 2)
-check("int 特化函数不再吞掉默认值", f5(1) == 8)
+check("literal default + uppercase None alias", f1(1) == none and f1(1, 2) == 2)
+check("expression default", f2(1) == 11)
+check("expression default can be explicitly overridden", f2(1, 99) == 99)
+check("multiple defaults", f3(1) == "20x" and f3(1, 5) == "5x")
+check("typed expression default", f4(1) == 16 and f4(1, 1) == 2)
+check("int-specialized function keeps defaults", f5(1) == 8)
 
 c <- C("ecl")
-check("类方法默认值（None）", c.tag == none and c.n == 12)
-check("类方法默认值（表达式）", c.show() == "<ecl:12:10")
+check("class method default (None)", c.tag == none and c.n == 12)
+check("class method default (expression)", c.show() == "<ecl:12:10")
 d <- C("two", "T", 5)
-check("类方法显式传参", d.show(">", 3) == ">two:5:3")
+check("class method explicit arguments", d.show(">", 3) == ">two:5:3")
 
 # 默认值在定义处求值一次：之后改全局不影响已定义的默认值
 g <- 999
-check("默认值只在定义处求值一次", f2(1) == 11 and c.show() == "<ecl:12:10")
+check("defaults are evaluated only once at definition", f2(1) == 11 and c.show() == "<ecl:12:10")
 
 finish()

@@ -26,10 +26,10 @@ end
 r <- @@dual("hello dual")
 exec_ran <- (type(r) == "none")
 asm_ran <- (type(r) == "int" and r == 42)
-check("只走一条路径（不是两条都跑）", exec_ran != asm_ran)
-check("返回值来自 __exec__ 的 none 或 __asm__ 的 42", exec_ran or asm_ran)
+check("only one path runs (not both)", exec_ran != asm_ran)
+check("return value comes from __exec__ none or __asm__ 42", exec_ran or asm_ran)
 
 d <- dual()
-check("双模式类可正常实例化", type(d) == "dual")
+check("dual-mode class can be instantiated normally", type(d) == "dual")
 
 finish()

@@ -68,7 +68,7 @@ def split_token(code):
             if ch == '\\':
                 advance()
                 if i >= n:
-                    raise LexerError("反斜杠后缺少转义字符", line, col)
+                    raise LexerError("Missing escape character after backslash", line, col)
                 esc = current()
                 mapping = {'n': '\n', 't': '\t', 'r': '\r', '\\': '\\',
                            '"': '"', "'": "'", '0': '\0'}
@@ -127,7 +127,7 @@ def split_token(code):
                         expr_buf.append(c)
                         advance()
                 if depth != 0:
-                    raise LexerError("${...} 未闭合", expr_line, expr_col)
+                    raise LexerError("Unclosed ${...}", expr_line, expr_col)
                 segments.append(
                     ('expr', ''.join(expr_buf), expr_line, expr_col))
 
@@ -137,13 +137,13 @@ def split_token(code):
                 return segments, start_line, start_col
 
             elif ch == '\n':
-                raise LexerError("字符串未闭合（遇到换行）", start_line, start_col)
+                raise LexerError("Unterminated string literal (newline encountered)", start_line, start_col)
 
             else:
                 buf.append(ch)
                 advance()
 
-        raise LexerError("字符串未闭合", start_line, start_col)
+        raise LexerError("Unterminated string literal", start_line, start_col)
 
     def read_code_string():
         start_line, start_col = line, col
@@ -160,7 +160,7 @@ def split_token(code):
             else:
                 value.append(ch)
                 advance()
-        raise LexerError("代码字符串未闭合", start_line, start_col)
+        raise LexerError("Unterminated code string", start_line, start_col)
 
     def read_number():
         start_i = i
@@ -183,23 +183,23 @@ def split_token(code):
                 while i < n and current() in valid:
                     advance()
                 if i == digit_start:
-                    raise LexerError(f"0\\{marker} 后缺少数字",
+                    raise LexerError(f"Missing digits after 0\\{marker}",
                                      start_line, start_col)
                 raw = code[digit_start:i].replace('_', '')
                 base = {'b': 2, 'o': 8, 'x': 16}[base_ch]
                 try:
                     return ('INT', int(raw, base), start_line, start_col)
                 except ValueError:
-                    raise LexerError(f"无效数字: 0\\{marker}{raw}",
+                    raise LexerError(f"Invalid number: 0\\{marker}{raw}",
                                      start_line, start_col)
             else:
-                raise LexerError(f"未知数字标记: \\{marker}",
+                raise LexerError(f"Unknown number prefix: \\{marker}",
                                  start_line, start_col)
 
         # 旧写法 0xFF / 0b101 / 0o111 废弃
         if current() == '0' and peek() in ('x', 'X', 'b', 'B', 'o', 'O'):
             raise LexerError(
-                f"旧进制写法 '0{peek()}' 已废弃，请用 0\\{peek().lower()}...",
+                f"Legacy base notation '0{peek()}' is deprecated, use 0\\{peek().lower()}... instead",
                 start_line, start_col)
 
         while i < n:
@@ -218,7 +218,7 @@ def split_token(code):
                 if current() in '+-':
                     advance()
                 if not current().isdigit():
-                    raise LexerError("科学计数法 \\e 后缺少指数",
+                    raise LexerError("Missing exponent after scientific notation \\e",
                                      start_line, start_col)
             # double 精度: \d
             elif ch == '\\' and peek() in ('d', 'D') and not is_double:
@@ -242,12 +242,12 @@ def split_token(code):
                 stripped = raw.lstrip('0')
                 if (raw.startswith("0") and len(raw) > 1
                         and stripped != "" and raw[1].isdigit()):
-                    print(f"WARN: [行 {start_line}, 列 {start_col}] {raw} 以 0 开头，"
-                          f"将按十进制解析。八进制请写 0\\o{stripped}",
+                    print(f"WARN: [Line {start_line}, Col {start_col}] {raw} starts with 0 and "
+                          f"will be parsed as decimal. For octal, write 0\\o{stripped}",
                           file=sys.stderr)
                 return ('INT', int(raw), start_line, start_col)
         except (ValueError, InvalidOperation):
-            raise LexerError(f"无效数字: {raw}", start_line, start_col)
+            raise LexerError(f"Invalid number: {raw}", start_line, start_col)
 
     def read_identifier():
         start_i = i
@@ -299,7 +299,7 @@ def split_token(code):
                 else:
                     advance()
             if not closed:
-                raise LexerError("块注释未闭合", start_line, start_col)
+                raise LexerError("Unterminated block comment", start_line, start_col)
             continue
 
         # 三引号字符串 """..."""
@@ -324,7 +324,7 @@ def split_token(code):
                     buf.append(current())
                     advance()
             if not closed:
-                raise LexerError("三引号字符串未闭合", sl, sc)
+                raise LexerError("Unterminated triple-quoted string", sl, sc)
             text = ''.join(buf)
             if text.startswith('\n'):
                 text = text[1:]
@@ -360,7 +360,7 @@ def split_token(code):
                                     ''.join(seg[1] for seg in segments),
                                     sl, sc))
             else:
-                raise LexerError("w\"...\" 不支持插值", sl, sc)
+                raise LexerError("Interpolation is not supported in w\"...\"", sl, sc)
             continue
 
         if ch.isalpha() or ch == '_':
@@ -383,7 +383,7 @@ def split_token(code):
         if matched:
             continue
 
-        raise LexerError(f"未知字符: {ch!r}", line, col)
+        raise LexerError(f"Unknown character: {ch!r}", line, col)
 
     tokens.append(Token('EOF', 'EOF', line, col))
     return tokens

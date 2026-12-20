@@ -1530,7 +1530,7 @@ static double val_double(Value* v) {
 
 static void reject_unknown(Value* a, Value* b) {
     if (a->tag == VAL_UNKNOWN || b->tag == VAL_UNKNOWN) {
-        runtime_raise_error("TypeError: unknown 不能参与运算");
+        runtime_raise_error("TypeError: unknown cannot be used in an operation");
     }
 }
 
@@ -1561,7 +1561,7 @@ void runtime_i32_unary(Value* result, Value* a) {
 void runtime_neg(Value* result, Value* a) {
     a = deref_ptr(a);
     if (a->tag == VAL_UNKNOWN) {
-        runtime_raise_error("TypeError: unknown 不能参与运算");
+        runtime_raise_error("TypeError: unknown cannot be used in an operation");
     }
     switch (a->tag) {
         case VAL_INT:
@@ -1600,7 +1600,7 @@ void runtime_neg(Value* result, Value* a) {
 void runtime_invert(Value* result, Value* a) {
     a = deref_ptr(a);
     if (a->tag == VAL_UNKNOWN) {
-        runtime_raise_error("TypeError: unknown 不能参与运算");
+        runtime_raise_error("TypeError: unknown cannot be used in an operation");
     }
     if (a->tag == VAL_INT || a->tag == VAL_I64 || a->tag == VAL_I32 || a->tag == VAL_BOOL) {
         result->tag = VAL_INT;
@@ -1718,7 +1718,7 @@ static void mul_repeat_list(Value* result, EclList* src, int64_t times) {
     EclList* l = list_new();
     if (times > 0 && src->len > 0) {
         if (times > MAX_REPEAT_BYTES / (src->len * (int64_t)sizeof(Value))) {
-            runtime_raise_error("RuntimeError: list 重复后过大");
+            runtime_raise_error("RuntimeError: list repetition too large");
             result->tag = VAL_LIST;
             result->ptr = l;
             return;
@@ -1735,7 +1735,7 @@ static void mul_repeat_str(Value* result, const char* s, int64_t times) {
     int64_t n = my_strlen(s);
     if (times < 0) times = 0;
     if (n > 0 && times > MAX_REPEAT_BYTES / n) {
-        runtime_raise_error("RuntimeError: str 重复后过大");
+        runtime_raise_error("RuntimeError: str repetition too large");
         result->tag = VAL_STR;
         result->s = my_strdup("");
         return;
@@ -1813,12 +1813,12 @@ void runtime_div(Value* result, Value* a, Value* b) {
     a = &av;
     b = &bv;
     if (b->tag == VAL_INT && b->i == 0) {
-        runtime_raise_error("ZeroDivisionError: 除零错误");
+        runtime_raise_error("ZeroDivisionError: division by zero");
     }
     if (a->tag == VAL_FLOAT || b->tag == VAL_FLOAT) {
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError: 除零错误");
+            runtime_raise_error("ZeroDivisionError: division by zero");
         }
         result->tag = dbl ? VAL_DOUBLE : VAL_FLOAT;
         result->f = val_double(a) / bf;
@@ -1832,7 +1832,7 @@ void runtime_div(Value* result, Value* a, Value* b) {
     if (a->tag == VAL_BIGINT || b->tag == VAL_BIGINT) {
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError: 除零错误");
+            runtime_raise_error("ZeroDivisionError: division by zero");
         }
         result->tag = VAL_FLOAT;
         result->f = val_double(a) / bf;
@@ -1854,7 +1854,7 @@ void runtime_floordiv(Value* result, Value* a, Value* b) {
     a = &av;
     b = &bv;
     if (b->tag == VAL_INT && b->i == 0) {
-        runtime_raise_error("ZeroDivisionError: 除零错误");
+        runtime_raise_error("ZeroDivisionError: division by zero");
     }
     if (a->tag == VAL_INT && b->tag == VAL_INT) {
         result->tag = VAL_INT;
@@ -1866,7 +1866,7 @@ void runtime_floordiv(Value* result, Value* a, Value* b) {
         double af = val_double(a);
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError: 除零错误");
+            runtime_raise_error("ZeroDivisionError: division by zero");
         }
         double q = af / bf;
         int64_t iq = (int64_t)q;
@@ -1895,7 +1895,7 @@ void runtime_mod(Value* result, Value* a, Value* b) {
     a = &av;
     b = &bv;
     if (b->tag == VAL_INT && b->i == 0) {
-        runtime_raise_error("ZeroDivisionError: 除零错误");
+        runtime_raise_error("ZeroDivisionError: division by zero");
     }
     if (a->tag == VAL_INT && b->tag == VAL_INT) {
         result->tag = VAL_INT;
@@ -1907,7 +1907,7 @@ void runtime_mod(Value* result, Value* a, Value* b) {
         double af = val_double(a);
         double bf = val_double(b);
         if (bf == 0.0) {
-            runtime_raise_error("ZeroDivisionError: 除零错误");
+            runtime_raise_error("ZeroDivisionError: division by zero");
         }
         double q = af / bf;
         int64_t iq = (int64_t)q;
@@ -2368,7 +2368,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
             }
             result->tag = VAL_DICT; result->ptr = d; return;
         }
-        runtime_raise_error("TypeError: 无法转换为 dict"); return;
+        runtime_raise_error("TypeError: cannot convert to dict"); return;
     }
     if (my_strcmp(name, "slice") == 0 && argc >= 3) {
         // str 切片按 UTF-8 码点，返回 str（与解释器一致）
@@ -2557,7 +2557,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         Value* pv = deref_ptr(args[0]);
         if (pv->tag != VAL_INT && pv->tag != VAL_I64 &&
             pv->tag != VAL_I32 && pv->tag != VAL_BOOL) {
-            runtime_raise_error("TypeError: str_from_ptr 的地址必须是整数");
+            runtime_raise_error("TypeError: str_from_ptr address must be an integer");
             return;
         }
         int64_t addr = pv->i;
@@ -2566,7 +2566,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
             Value* lv = deref_ptr(args[1]);
             if (lv->tag != VAL_INT && lv->tag != VAL_I64 &&
                 lv->tag != VAL_I32 && lv->tag != VAL_BOOL) {
-                runtime_raise_error("TypeError: str_from_ptr 的长度必须是整数");
+                runtime_raise_error("TypeError: str_from_ptr length must be an integer");
                 return;
             }
             len = lv->i;
@@ -2578,7 +2578,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
                 result->s = my_strdup("");
                 return;
             }
-            runtime_raise_error("ValueError: str_from_ptr 地址为空");
+            runtime_raise_error("ValueError: str_from_ptr address is null");
             return;
         }
         const char* p = (const char*)(uintptr_t)addr;
@@ -2594,7 +2594,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         }
         char* buf = (char*)no_crt_alloc((size_t)len + 1);
         if (!buf) {
-            runtime_raise_error("RuntimeError: 内存分配失败");
+            runtime_raise_error("RuntimeError: memory allocation failed");
             return;
         }
         memcpy(buf, p, (size_t)len);
@@ -2631,10 +2631,10 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         ExitProcess((DWORD)code);
     }
     if (my_strcmp(name, "code") == 0) {
-        runtime_raise_error("NotImplementedError: 动态 code() 在 AOT 模式下不支持");
+        runtime_raise_error("NotImplementedError: dynamic code() is not supported in AOT mode");
         return;
     }
-    runtime_raise_error("RuntimeError: 未知内置函数");
+    runtime_raise_error("RuntimeError: unknown builtin function");
 }
 
 // ============================================================
@@ -2853,7 +2853,7 @@ static void call_bound(Value* out, void* code, EclSig* sig, Value* defaults,
             else if (defaults && defaults[i].tag != -1) chosen = &defaults[i];
         }
         if (!chosen) {
-            runtime_raise_error("TypeError: 函数调用缺少参数");
+            runtime_raise_error("TypeError: missing argument in function call");
             vals[i] = &owned[owned_n++];
             vals[i]->tag = VAL_NONE;
             continue;
@@ -2869,7 +2869,7 @@ static void call_bound(Value* out, void* code, EclSig* sig, Value* defaults,
         vals[i] = conv;
     }
     if (pos < argc && varidx < 0) {
-        runtime_raise_error("TypeError: 函数参数过多");
+        runtime_raise_error("TypeError: too many arguments in function call");
     }
     
     ((EclFuncPtr)code)(out, vals, (int)count);
@@ -3009,7 +3009,7 @@ static void dispatch_call(Value* result, Value* f, Value** args, int argc,
     }
 
     // 和解释器一致：调用非可调用对象是 TypeError，不再静默返回 none
-    runtime_raise_error("TypeError: 对象不可调用");
+    runtime_raise_error("TypeError: object is not callable");
     result->tag = VAL_NONE; result->i = 0;
 }
 
@@ -3030,7 +3030,7 @@ void runtime_call_spread(Value* result, Value* f, Value* pos, Value* kwd) {
         argc = (int)(l->len > 64 ? 64 : l->len);
         for (int i = 0; i < argc; i++) args[i] = &l->items[i];
     } else {
-        runtime_raise_error("TypeError: * 解包要求 list 或 tuple");
+        runtime_raise_error("TypeError: * unpacking requires a list or tuple");
     }
     dispatch_call(result, f, args, argc, kwd);
 }
@@ -3648,13 +3648,13 @@ static void list_pop_impl(Value* result, Value* list_val) {
     list_val = deref_ptr(list_val);
 
     if (list_val->tag != VAL_LIST) {
-        runtime_raise_error("TypeError: pop 只能用于 list");
+        runtime_raise_error("TypeError: pop is only supported on lists");
         return;
     }
 
     EclList* l = (EclList*)list_val->ptr;
     if (!l) {
-        runtime_raise_error("TypeError: pop 的 list 指针为空");
+        runtime_raise_error("TypeError: list pointer for pop is null");
         return;
     }
     if (l->len <= 0) {
@@ -3674,7 +3674,7 @@ static void list_pop_impl(Value* result, Value* list_val) {
 // ============================================================
 static void builtin_list_pop(Value* result, Value** args, int argc) {
     if (argc < 1) {
-        runtime_raise_error("TypeError: pop 缺少参数");
+        runtime_raise_error("TypeError: pop is missing its argument");
         return;
     }
     list_pop_impl(result, args[0]);
@@ -3687,7 +3687,7 @@ static void builtin_list_clear(Value* result, Value** args, int argc) {
     if (argc < 1) return;
     Value* lv = deref_ptr(args[0]);
     if (lv->tag != VAL_LIST) {
-        runtime_raise_error("TypeError: clear 只能用于 list");
+        runtime_raise_error("TypeError: clear is only supported on lists");
         return;
     }
     EclList* l = (EclList*)lv->ptr;
@@ -3803,7 +3803,7 @@ void runtime_get_item(Value* out, Value* obj, Value* idx) {
         return;
     }
 
-    runtime_raise_error("TypeError: 对象不支持下标访问");
+    runtime_raise_error("TypeError: object does not support subscripting");
     out->tag = VAL_NONE;
     out->i = 0;
 }
@@ -3841,7 +3841,7 @@ void runtime_set_item(Value* obj, Value* idx, Value* val) {
         return;
     }
 
-    runtime_raise_error("TypeError: 对象不支持下标赋值");
+    runtime_raise_error("TypeError: object does not support subscript assignment");
 }
 
 // 编译器对新鲜临时值发出的移动版本：移交所有权，不再深拷贝。
@@ -3873,7 +3873,7 @@ void runtime_set_item_move(Value* obj, Value* idx, Value* val) {
         dict_put_raw((EclDict*)obj->ptr, value_clone(idx), *val);
         return;
     }
-    runtime_raise_error("TypeError: 对象不支持下标赋值");
+    runtime_raise_error("TypeError: object does not support subscript assignment");
 }
 
 
@@ -4150,7 +4150,7 @@ void runtime_int(Value* result, Value* v) {
         if (!parse_int_bigint(v->s, &bi)) {
             result->tag = VAL_INT;
             result->i = 0;
-            runtime_raise_error("TypeError: 无法将 str 转换为 int");
+            runtime_raise_error("TypeError: cannot convert str to int");
             return;
         }
         if (bigint_fits_i64(&bi)) {
@@ -4184,7 +4184,7 @@ void runtime_to_i64(Value* result, Value* v) {
         if (!parse_int_bigint(v->s, &bi)) {
             result->tag = VAL_I64;
             result->i = 0;
-            runtime_raise_error("TypeError: 无法将 str 转换为 i64");
+            runtime_raise_error("TypeError: cannot convert str to i64");
             return;
         }
         result->tag = VAL_I64;
@@ -4343,13 +4343,13 @@ void runtime_chr(Value* out, Value* v) {
     } else {
         out->tag = VAL_STR;
         out->s = my_strdup("");
-        runtime_raise_error("TypeError: chr() 需要一个整数");
+        runtime_raise_error("TypeError: chr() requires an integer");
         return;
     }
     if (cp < 0 || cp > 0x10FFFF) {
         out->tag = VAL_STR;
         out->s = my_strdup("");
-        runtime_raise_error("ValueError: chr() 参数超出范围");
+        runtime_raise_error("ValueError: chr() argument out of range");
         return;
     }
     if (cp == 0) {
@@ -4357,7 +4357,7 @@ void runtime_chr(Value* out, Value* v) {
         out->tag = VAL_STR;
         out->s = my_strdup("");
         runtime_raise_error(
-            "ValueError: chr(0) 在 AOT 下不支持（字符串以 NUL 结尾）");
+            "ValueError: chr(0) is not supported in AOT (strings are NUL-terminated)");
         return;
     }
     char buf[5];
@@ -4387,12 +4387,12 @@ void runtime_ord(Value* out, Value* v) {
     out->i = 0;
     v = deref_ptr(v);
     if (v->tag != VAL_STR || !v->s) {
-        runtime_raise_error("TypeError: ord() 需要一个 str");
+        runtime_raise_error("TypeError: ord() requires a str");
         return;
     }
     const unsigned char* s = (const unsigned char*)v->s;
     if (!*s) {
-        runtime_raise_error("TypeError: ord() 需要长度为 1 的字符串");
+        runtime_raise_error("TypeError: ord() requires a string of length 1");
         return;
     }
     int n = utf8_seq_len((const char*)s);
@@ -4529,7 +4529,7 @@ void runtime_iter_list(Value* out, Value* v) {
             list_push_raw(l, item);
         }
     } else {
-        runtime_raise_error("TypeError: 对象不可迭代");
+        runtime_raise_error("TypeError: object is not iterable");
     }
     out->tag = VAL_LIST;
     out->ptr = l;
@@ -4538,7 +4538,7 @@ void runtime_iter_list(Value* out, Value* v) {
 void runtime_list_extend(Value* dest, Value* src) {
     if (dest->tag != VAL_LIST) return;
     if (src->tag != VAL_LIST && src->tag != VAL_TUPLE) {
-        runtime_raise_error("TypeError: * 解包要求 list 或 tuple");
+        runtime_raise_error("TypeError: * unpacking requires a list or tuple");
         return;
     }
     EclList* d = (EclList*)dest->ptr;
@@ -4550,7 +4550,7 @@ void runtime_list_extend(Value* dest, Value* src) {
 void runtime_dict_update(Value* dest, Value* src, int64_t strict) {
     if (dest->tag != VAL_DICT) return;
     if (src->tag != VAL_DICT) {
-        runtime_raise_error("TypeError: ** 解包要求 dict");
+        runtime_raise_error("TypeError: ** unpacking requires a dict");
         return;
     }
     EclDict* d = (EclDict*)dest->ptr;
@@ -4558,7 +4558,7 @@ void runtime_dict_update(Value* dest, Value* src, int64_t strict) {
     for (EclDictEntry* e = s->head; e; e = e->order_next) {
         if (strict) {
             if (e->key.tag != VAL_STR) {
-                runtime_raise_error("TypeError: ** 解包的键必须是 str");
+                runtime_raise_error("TypeError: ** unpacked keys must be str");
                 return;
             }
         }
@@ -4571,7 +4571,7 @@ void runtime_expect_len(Value* v, int64_t expected) {
     int64_t actual = (v->tag == VAL_STR) ? my_strlen(v->s)
                                          : ((EclList*)v->ptr)->len;
     if (actual != expected) {
-        runtime_raise_error("ValueError: 固定长度 list 元素数量不匹配");
+        runtime_raise_error("ValueError: fixed-length list element count mismatch");
     }
 }
 
@@ -4608,7 +4608,7 @@ void runtime_convert(Value* out, Value* v, const char* type) {
 
 void runtime_using_enter(Value* out, Value* v) {    if (v->tag != VAL_INSTANCE && v->tag != VAL_CLASS &&
         v->tag != VAL_BASEPROXY) {
-        runtime_raise_error("TypeError: using 的对象必须是实例或类");
+        runtime_raise_error("TypeError: using target must be an instance or class");
         out->tag = VAL_NONE; out->i = 0;
         return;
     }
@@ -4618,7 +4618,7 @@ void runtime_using_enter(Value* out, Value* v) {    if (v->tag != VAL_INSTANCE &
 
 void runtime_with_enter(Value* entered, Value* leave_out, Value* obj) {
     if (obj->tag != VAL_INSTANCE && obj->tag != VAL_BASEPROXY) {
-        runtime_raise_error("TypeError: with 的对象必须实现 __enter__ 和 __leave__");
+        runtime_raise_error("TypeError: with target must implement __enter__ and __leave__");
         return;
     }
     Value enter_fn, leave_fn;
@@ -4626,7 +4626,7 @@ void runtime_with_enter(Value* entered, Value* leave_out, Value* obj) {
     runtime_get_attr(&leave_fn, obj, "__leave__");
     if (enter_fn.tag == VAL_NULL || enter_fn.tag == VAL_NONE ||
         leave_fn.tag == VAL_NULL || leave_fn.tag == VAL_NONE) {
-        runtime_raise_error("TypeError: with 的对象必须实现 __enter__ 和 __leave__");
+        runtime_raise_error("TypeError: with target must implement __enter__ and __leave__");
         return;
     }
     runtime_call(entered, &enter_fn, 0, 0);
@@ -4738,10 +4738,10 @@ static void write_pos(void) {
     char buf[32];
     int n;
     if (cur_line <= 0) return;
-    write_str("[行 ", 5);
+    write_str("[Line ", 6);
     n = itoa10(cur_line, buf);
     write_str(buf, n);
-    write_str(", 列 ", 6);
+    write_str(", Col ", 6);
     n = itoa10(cur_col, buf);
     write_str(buf, n);
     write_str("] ", 2);
@@ -4867,7 +4867,7 @@ void runtime_raise_value(Value* v) {
 }
 
 void runtime_reraise(void) {
-    if (!exc_active) runtime_raise_error("RuntimeError: 没有可抛出的异常");
+    if (!exc_active) runtime_raise_error("RuntimeError: no active exception to reraise");
     if (exception_depth > 0) {
         exception_depth--;
         runtime_longjmp(exception_stack[exception_depth], 1);
@@ -4988,7 +4988,7 @@ static void iter_method_iter(Value* result, Value** args, int argc) {
         result->ptr = make_native_iter(v);
         return;
     }
-    runtime_raise_error("TypeError: 对象不可迭代");
+    runtime_raise_error("TypeError: object is not iterable");
 }
 
 static void iter_method_next(Value* result, Value** args, int argc) {
@@ -4996,7 +4996,7 @@ static void iter_method_next(Value* result, Value** args, int argc) {
     result->i = 0;
     if (argc < 1) return;
     if (!runtime_iter_next(result, args[0])) {
-        runtime_raise_error("StopIteration: 迭代器已耗尽");
+        runtime_raise_error("StopIteration: iterator exhausted");
     }
 }
 
@@ -5004,7 +5004,7 @@ void runtime_get_iter(Value* out, Value* obj) {
     out->tag = VAL_NONE;
     out->i = 0;
     if (!obj) {
-        runtime_raise_error("TypeError: 对象不可迭代");
+        runtime_raise_error("TypeError: object is not iterable");
         return;
     }
     if (obj->tag == VAL_ITER) {
@@ -5023,22 +5023,22 @@ void runtime_get_iter(Value* out, Value* obj) {
         runtime_get_attr(&m, obj, "__iter__");
         if (m.tag == VAL_NULL || m.tag == VAL_NONE) {
             const char* cls_name = ((EclInstance*)obj->ptr)->cls->name;
-            iter_msg_raise("TypeError: 对象 '", cls_name,
-                           "' 不可迭代（没有 __iter__）");
+            iter_msg_raise("TypeError: object '", cls_name,
+                           "' is not iterable (no __iter__)");
             return;
         }
         runtime_call(out, &m, 0, 0);
         return;
     }
     if (obj->tag == VAL_EXCLASS) {
-        iter_msg_raise("TypeError: ", obj->s, " 不可迭代");
+        iter_msg_raise("TypeError: ", obj->s, " is not iterable");
         return;
     }
     {
         Value tn;
         runtime_type(&tn, obj);
-        iter_msg_raise("TypeError: ", tn.tag == VAL_STR ? tn.s : "对象",
-                       " 不可迭代");
+        iter_msg_raise("TypeError: ", tn.tag == VAL_STR ? tn.s : "object",
+                       " is not iterable");
     }
 }
 
@@ -5046,7 +5046,7 @@ int64_t runtime_iter_next(Value* out, Value* it) {
     out->tag = VAL_NONE;
     out->i = 0;
     if (!it) {
-        runtime_raise_error("TypeError: 对象不是迭代器");
+        runtime_raise_error("TypeError: object is not an iterator");
         return 0;
     }
     if (it->tag == VAL_ITER) {
@@ -5095,8 +5095,8 @@ int64_t runtime_iter_next(Value* out, Value* it) {
         if (m.tag == VAL_NULL || m.tag == VAL_NONE) {
             Value tn;
             runtime_type(&tn, it);
-            iter_msg_raise("TypeError: ", tn.tag == VAL_STR ? tn.s : "对象",
-                           " 不是迭代器（没有 __next__）");
+            iter_msg_raise("TypeError: ", tn.tag == VAL_STR ? tn.s : "object",
+                           " is not an iterator (no __next__)");
             return 0;
         }
         // 自定义 __next__ / 生成器 __next__ 可能抛 StopIteration：
@@ -5390,7 +5390,7 @@ static int struct_field_index(DllLayout* L, const char* name) {
 void runtime_struct_new(Value* result, const char* name) {
     DllLayout* L = dll_find_layout(name);
     if (!L) {
-        runtime_raise_error("TypeError: 未知 struct 类型");
+        runtime_raise_error("TypeError: unknown struct type");
         result->tag = VAL_NONE;
         return;
     }
@@ -5418,7 +5418,7 @@ void runtime_struct_get_field(Value* out, Value* st, const char* name) {
     if (!L) { out->tag = VAL_NONE; out->i = 0; return; }
     int idx = struct_field_index(L, name);
     if (idx < 0) {
-        runtime_raise_error("AttributeError: struct 没有该字段");
+        runtime_raise_error("AttributeError: struct has no such field");
         out->tag = VAL_NONE;
         return;
     }
@@ -5469,7 +5469,7 @@ void runtime_struct_set_field(Value* st, const char* name, Value* v) {
     if (!L) return;
     int idx = struct_field_index(L, name);
     if (idx < 0) {
-        runtime_raise_error("AttributeError: struct 没有该字段");
+        runtime_raise_error("AttributeError: struct has no such field");
         return;
     }
     EclStruct* s = (EclStruct*)st->ptr;
@@ -5580,7 +5580,7 @@ static char* dll_fill_struct(DllLayout* L, Value* v) {
 			if (fv->tag == VAL_STR) {
 				wchar_t* w = dll_utf8_to_utf16(fv->s);
 				if (!w) {
-					runtime_raise_error("RuntimeError: struct str 字段 UTF-16 转换失败");
+					runtime_raise_error("RuntimeError: failed to convert struct str field to UTF-16");
 				}
 				*(wchar_t**)dst = w;
 			}
@@ -5603,7 +5603,7 @@ static void dll_check_nonnull(DllLayout* L, char* buf, const char* field,
 	char* p = buf + L->foffset[idx];
 	if (*(void**)p == 0) {
 		char mbuf[192];
-		char* msg = "ValueError: struct 缺少必填字段 ";
+		char* msg = "ValueError: struct missing required field ";
 		char* q = mbuf;
 		while (*msg) *q++ = *msg++;
 		const char* n1 = struct_name;
@@ -5673,7 +5673,7 @@ static HANDLE dll_load_lib(const char* path) {
     HANDLE h = LoadLibraryW(dll_utf8_to_utf16(path));
     if (!h) {
         char buf[512];
-        char* msg = "DllNotFoundError: 无法加载 DLL '";
+        char* msg = "DllNotFoundError: failed to load DLL '";
         char* p = buf;
         while (*msg) *p++ = *msg++;
         while (*path) *p++ = *path++;
@@ -5718,12 +5718,12 @@ void runtime_dll_call(Value* dest, const char* spec, Value** args, int64_t nargs
 		np++;
 		if (*p == ';') p++;
 	}
-	if (nargs != np) runtime_raise_error("TypeError: DLL 参数数量不匹配");
+	if (nargs != np) runtime_raise_error("TypeError: DLL argument count mismatch");
 	HANDLE h = dll_load_lib(path);
 	void* fn = GetProcAddress(h, fname);
 	if (!fn) {
 		char buf[256];
-		char* msg = "AttributeError: 找不到 DLL 函数 '";
+		char* msg = "AttributeError: DLL function not found '";
 		char* q = buf;
 		while (*msg) *q++ = *msg++;
 		p = fname;
@@ -5760,7 +5760,7 @@ void runtime_dll_call(Value* dest, const char* spec, Value** args, int64_t nargs
 			}
 			if (!is_base) {
 				char buf[128];
-				char* msg = "TypeError: dll 参数类型不是已注册的 struct: '";
+				char* msg = "TypeError: dll argument type is not a registered struct: '";
 				char* q = buf;
 				while (*msg) *q++ = *msg++;
 				const char* n = t;

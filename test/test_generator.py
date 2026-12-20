@@ -15,21 +15,21 @@ TEMP = os.path.join(HERE, "temp")
 
 # (名字, 源码, 输出里必须出现的文本)
 NEGATIVE_CASES = [
-    ("顶层 yield",
+    ("top-level yield",
      "yield 1\n",
-     "yield 只能在函数体里使用"),
-    ("类体 yield",
+     "yield can only be used inside a function body"),
+    ("class-body yield",
      "class A:\n    yield 1\nend\n",
-     "yield 只能在函数体里使用"),
-    ("生成器注解成别的返回类型",
+     "yield can only be used inside a function body"),
+    ("generator annotated with another return type",
      "def f() -> int:\n    yield 1\nend\n",
-     "返回类型是 generator"),
-    ("生成器里 return 带值",
+     "has return type generator"),
+    ("return with a value in a generator",
      "def f():\n    yield 1\n    return 2\nend\n",
-     "生成器里的 return 不能带值"),
-    ("泛型函数里的 yield",
+     "return in a generator cannot have a value"),
+    ("yield in a generic function",
      "def T[int] f(T x):\n    yield x\nend\n",
-     "暂不支持 yield"),
+     "does not support yield"),
 ]
 
 
@@ -46,11 +46,11 @@ def main():
     run_out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0 or "[FAIL]" in run_out \
             or "ALL TESTS PASSED" not in run_out:
-        print("[FAIL] test20（解释器：生成器/迭代协议）")
+        print("[FAIL] test20 (interpreter: generators/iteration protocol)")
         print("       " + run_out.strip()[-400:].replace("\n", "\n       "))
-        failures.append("test20 解释器")
+        failures.append("test20 interpreter")
     else:
-        print("[PASS] test20（解释器：生成器/迭代协议）")
+        print("[PASS] test20 (interpreter: generators/iteration protocol)")
 
     # 2. AOT 编译并运行 test20.ecl，和解释器输出逐字节比较
     exe = os.path.join(TEMP, "test20.exe")
@@ -60,24 +60,24 @@ def main():
         capture_output=True, text=True, cwd=HERE)
     compile_out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0:
-        print("[FAIL] test20（AOT 编译失败）")
+        print("[FAIL] test20 (AOT compile failed)")
         print("       " + compile_out.strip()
               [-400:].replace("\n", "\n       "))
-        failures.append("test20 AOT 编译")
+        failures.append("test20 AOT compile")
     else:
         r = subprocess.run([exe], capture_output=True, text=True, cwd=HERE)
         aot_out = (r.stdout or "") + (r.stderr or "")
         if r.returncode != 0 or "[FAIL]" in aot_out \
                 or "ALL TESTS PASSED" not in aot_out:
-            print("[FAIL] test20（AOT：生成器/迭代协议）")
+            print("[FAIL] test20 (AOT: generators/iteration protocol)")
             print("       " + aot_out.strip()
                   [-400:].replace("\n", "\n       "))
             failures.append("test20 AOT")
         elif aot_out.replace("\r\n", "\n") != run_out.replace("\r\n", "\n"):
-            print("[FAIL] test20：AOT 与解释器输出不一致")
-            failures.append("test20 一致性")
+            print("[FAIL] test20: AOT and interpreter output differ")
+            failures.append("test20 consistency")
         else:
-            print("[PASS] test20（AOT，与解释器逐字节一致）")
+            print("[PASS] test20 (AOT, byte-for-byte identical to interpreter)")
 
     # 3. 负例：静态检查 / 编译错误
     for idx, (name, code, want) in enumerate(NEGATIVE_CASES, 1):
@@ -89,14 +89,14 @@ def main():
             capture_output=True, text=True, cwd=HERE)
         out = (r.stdout or "") + (r.stderr or "")
         if r.returncode == 0:
-            print(f"[FAIL] 负例 {name}: 本该失败却成功了")
+            print(f"[FAIL] negative case {name}: expected failure, but it succeeded")
             failures.append(name)
         elif want not in out:
-            print(f"[FAIL] 负例 {name}: 输出里没有 {want!r}")
+            print(f"[FAIL] negative case {name}: missing {want!r} in output")
             print(f"       got: {out.strip()[-200:]}")
             failures.append(name)
         else:
-            print(f"[PASS] 负例 {name}")
+            print(f"[PASS] negative case {name}")
 
     print()
     if failures:

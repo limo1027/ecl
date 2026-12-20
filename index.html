@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -193,39 +193,39 @@
         <header>
             <img src="icon.png" alt="ECL Icon" class="app-icon">
             <h1>ECL</h1>
-            <div class="tagline">简单, 兼容, 极致 —— Easy Coding Language</div>
+            <div class="tagline">Simple, Compatible, Ultimate — Easy Coding Language</div>
             <div class="badges">
-                <div class="badge"><span>原生</span> AOT 编译</div>
-                <div class="badge"><span>无</span> CRT 依赖</div>
-                <div class="badge"><span>13KB</span> 的极简 EXE</div>
-                <div class="badge"><span>100%</span> 开源工具链</div>
+                <div class="badge"><span>Native</span> AOT compilation</div>
+                <div class="badge"><span>No</span> CRT dependency</div>
+                <div class="badge"><span>13KB</span> minimal EXE</div>
+                <div class="badge"><span>100%</span> open-source toolchain</div>
             </div>
         </header>
 
-        <h2 class="section-title">为什么选择 ECL？</h2>
-        <p class="section-desc">用极致的设计，平衡底层的控制力与高层的开发效率。</p>
+        <h2 class="section-title">Why Choose ECL?</h2>
+        <p class="section-desc">Extreme design that balances low-level control with high-level development efficiency.</p>
         <div class="features">
             <div class="feature">
-                <h3>写起来像 Python</h3>
-                <p>动态类型、内置字典和列表、字符串插值、match-case。没有任何冗余语法，让你专注于业务逻辑。</p>
+                <h3>Write It Like Python</h3>
+                <p>Dynamic typing, built-in dictionaries and lists, string interpolation, match-case. No redundant syntax, so you can focus on your business logic.</p>
             </div>
             <div class="feature">
-                <h3>跑起来像 C</h3>
-                <p>AOT 编译为原生机器码，零虚拟机开销。极小的运行体积，不需要安装环境，双击 exe 即可运行。</p>
+                <h3>Run It Like C</h3>
+                <p>AOT-compiled to native machine code with zero VM overhead. Tiny runtime footprint, no environment to install, just double-click the exe to run.</p>
             </div>
             <div class="feature">
-                <h3>无缝的底层互操作</h3>
-                <p>通过 <span class="inline-code">dll_import</span> 直接调用系统 API。没有繁琐的 FFI 胶水代码，完美的 C ABI 兼容。</p>
+                <h3>Seamless Low-Level Interop</h3>
+                <p>Call system APIs directly through <span class="inline-code">dll_import</span>. No tedious FFI glue code, with perfect C ABI compatibility.</p>
             </div>
             <div class="feature">
-                <h3>极简的内存模型</h3>
-                <p>默认深拷贝保证绝对安全，变量槽位独立。没有引用计数，没有 GC 停顿，底层裸内存由极客显式管理。</p>
+                <h3>Minimal Memory Model</h3>
+                <p>Deep copying by default guarantees absolute safety, and variable slots are independent. No reference counting, no GC pauses, and raw memory is managed explicitly by the programmer.</p>
             </div>
         </div>
 
-        <h2 class="section-title">极简代码示例</h2>
+        <h2 class="section-title">Minimal Code Examples</h2>
         
-        <div class="code-header">1. 基础脚本 (像 Python 一样丝滑)</div>
+        <div class="code-header">1. Basic Script (Smooth Like Python)</div>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">
@@ -244,11 +244,11 @@ end
 # 自动推断类型，无需手动申请内存
 data <- [{"name": "Alice"}, {"name": "Bob"}]
 active <- process_users(data)
-print("第一个用户状态:", active[0]["status"])
+print("First user status:", active[0]["status"])
 free(data)</code></pre>
         </div>
 
-        <div class="code-header">2. 底层交互 (像 C 一样硬核)</div>
+        <div class="code-header">2. Low-Level Interop (Hardcore Like C)</div>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">
@@ -268,11 +268,11 @@ end
 
 p <- POINT()
 if GetCursorPos(&p) != 0:
-    print("鼠标坐标:", p.x, p.y)
+    print("Mouse coordinates:", p.x, p.y)
 end</code></pre>
         </div>
 
-        <div class="code-header">3. 多语言寄生 (极致的生态融合)</div>
+        <div class="code-header">3. Polyglot Hosting (Ultimate Ecosystem Integration)</div>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">
@@ -287,11 +287,11 @@ print(1)
 """
 ctx <- @@py_py(code)       # 脱糖为 py_py().__exec__(code)
 result <- ctx.run()
-print("Python 算出来的结果是:", result) # 8</code></pre>
+print("The result computed by Python is:", result) # 8</code></pre>
         </div>
 
-        <h2 class="section-title">如何构建</h2>
-        <p class="section-desc">ECL 的编译工具链完全开源且绿色免安装（UASM + LLVM），你只需要一个 Python 即可启动：</p>
+        <h2 class="section-title">How to Build</h2>
+        <p class="section-desc">ECL's compilation toolchain is fully open-source and portable with no installation (UASM + LLVM); all you need is a Python to get started:</p>
         <div class="window-frame">
             <div class="window-titlebar">
                 <div class="window-dots">

@@ -68,7 +68,7 @@ class StructRegistry:
         if name not in self.raw:
             raise KeyError(name)
         if name in self._building:
-            raise ValueError(f"struct 递归嵌套: {name}")
+            raise ValueError(f"recursive struct nesting: {name}")
         self._building.add(name)
         try:
             ctypes_fields = []
@@ -80,8 +80,8 @@ class StructRegistry:
                     ctypes_fields.append((field_name, _CTYPE[type_name]))
                 else:
                     raise ValueError(
-                        f"struct '{name}' 字段 '{field_name}' 的类型 "
-                        f"'{type_name}' 不支持")
+                        f"struct '{name}' field '{field_name}' has unsupported "
+                        f"type '{type_name}'")
             cls = type(f"ECLStruct_{name}", (ctypes.Structure,),
                        {'_fields_': ctypes_fields})
             info = StructInfo(name, list(self.raw[name]), cls, self)
@@ -175,7 +175,7 @@ class NativeLibrary:
             self.lib = ctypes.WinDLL(load_path)
         except OSError as e:
             raise EclException(
-                'DllNotFoundError', f"无法加载 DLL '{path}': {e}")
+                'DllNotFoundError', f"failed to load DLL '{path}': {e}")
         self.cache = {}
 
     def get(self, name):
@@ -198,7 +198,7 @@ class NativeFunction:
         if raw is None:
             from errors import EclException
             raise EclException(
-                'AttributeError', f"找不到 DLL 函数 '{self.name}'")
+                'AttributeError', f"DLL function '{self.name}' not found")
         self.raw = raw
         # 返回类型必须按真实 C 类型设置，否则浮点返回值会从错误寄存器读取。
         if self.return_type in ('str', 'cstr', 'ptr', 'wstr') \
@@ -297,12 +297,12 @@ class NativeFunction:
         from errors import EclException
         if kwargs:
             raise EclException('TypeError',
-                               f"DLL 函数 '{self.name}' 不支持关键字参数")
+                               f"DLL function '{self.name}' does not support keyword arguments")
         if len(args) != len(self.params):
             raise EclException(
                 'TypeError',
-                f"DLL 函数 '{self.name}' 需要 {len(self.params)} 个参数，"
-                f"得到 {len(args)} 个")
+                f"DLL function '{self.name}' expects {len(self.params)} arguments, "
+                f"got {len(args)}")
         prepared = []
         sync = []
         for arg, p in zip(args, self.params):
@@ -330,7 +330,7 @@ class NativeFunction:
         except EclException:
             raise
         except (OSError, ctypes.ArgumentError) as e:
-            raise EclException('OSError', f"DLL 调用失败: {e}")
+            raise EclException('OSError', f"DLL call failed: {e}")
         for original, info, native in sync:
             original.clear()
             original.update(

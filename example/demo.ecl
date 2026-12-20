@@ -10,13 +10,13 @@ double d <- 3.14159d          # 128 位高精度
 const MAX <- 999
 
 define any maybe
-print("maybe 初始值:", maybe)   # 输出 unknown（未定义变量）
+print("maybe initial value:", maybe)   # 输出 unknown（未定义变量）
 
 print("undefined:", undefined)
 a <- 7
 b <- 3
 a <-> b                        # 交换后 a=3, b=7
-print("交换后:", a, b)
+print("After swap:", a, b)
 
 # ---------- 2. 函数与重载 ----------
 def area(int r) -> float:
@@ -27,8 +27,8 @@ def area(int w, int h) -> int:
     return w * h
 end
 
-print("圆面积:", area(5))      # 走第一个重载
-print("矩形面积:", area(3, 4)) # 走第二个重载
+print("Circle area:", area(5))      # 走第一个重载
+print("Rectangle area:", area(3, 4)) # 走第二个重载
 
 # 单行函数 + 默认参数（定义处求值一次）
 g <- 10
@@ -76,30 +76,30 @@ end
 try:
     int z <- 10 / 0
 except ZeroDivisionError:
-    print("捕获到除零错误")
+    print("Caught division by zero")
 else:
-    print("没有错误")
+    print("No error")
 finally:
-    print("finally 总是执行")
+    print("finally always runs")
 end
 
 try:
     raise MyErr("TypeError", "boom")
 except MyErr as e:
-    print("自定义异常:", e.kind, str(e))
+    print("Custom exception:", e.kind, str(e))
 end
 
 # ---------- 5. match-case + 类型模式 + 守卫 ----------
 def describe(any v) -> str:
     match v:
         case int if v > 0:
-            return "正整数"
+            return "positive integer"
         case int:
-            return "非正整数"
+            return "non-positive integer"
         case str:
-            return "字符串"
+            return "string"
         case _:
-            return "其他"
+            return "other"
     end
 end
 
@@ -111,15 +111,15 @@ class File:
         self.path <- path
     end
     def __enter__() -> File:
-        print("打开文件:", self.path)
+        print("Opening file:", self.path)
         return self
     end
     def __leave__(any exc_type, any exc_value) -> bool:
-        print("关闭文件:", self.path)
+        print("Closing file:", self.path)
         return false               # 不吞异常
     end
     def read() -> str:
-        return "文件内容..."
+        return "File contents..."
     end
 end
 
@@ -153,7 +153,7 @@ for i in 1..=10:
     end
     total <- total + i
 end
-print("奇数累加 (1,3,5,7):", total)   # 1+3+5+7 = 16
+print("Odd number sum (1,3,5,7):", total)   # 1+3+5+7 = 16
 
 # ---------- 10. 类型判断 is ----------
 print("42 is int:", 42 is int)

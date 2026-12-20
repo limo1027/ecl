@@ -18,5 +18,5 @@ end
 
 print(max2(takes_any(1), 2))
 
-check("永远不会执行", false)
+check("never executed", false)
 finish()

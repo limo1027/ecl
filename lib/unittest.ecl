@@ -13,7 +13,7 @@ end
 def finish():
     # ---------- 汇总 ----------
     print("========================================")
-    print("通过:", pass_count, "失败:", fail_count)
+    print("Passed:", pass_count, "Failed:", fail_count)
     if fail_count == 0:
         print("ALL TESTS PASSED")
     else:

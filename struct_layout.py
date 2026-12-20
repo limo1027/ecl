@@ -19,7 +19,7 @@ SCALAR_SIZE = {
 def _size_align(type_name, layouts, stack=()):
     if type_name in layouts:
         if type_name in stack:
-            raise ValueError(f"struct 递归嵌套: {type_name}")
+            raise ValueError(f"Recursive struct nesting: {type_name}")
         return layouts[type_name]['size'], layouts[type_name]['align']
     if type_name.endswith('*'):
         return 8, 8

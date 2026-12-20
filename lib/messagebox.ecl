@@ -43,7 +43,7 @@ const MEM_RELEASE        <- 0\x8000
 def _wbuf(n):
     addr <- VirtualAlloc(0, n * 2, MEM_COMMIT_RESERVE, PAGE_READWRITE)
     if addr == 0:
-        error("内存分配失败")
+        error("Memory allocation failed")
         exit(1)
     end
     return addr
@@ -176,9 +176,9 @@ end
 
 # 打开文件对话框（默认过滤器：文本/所有文件）
 def pick_file():
-    return _dialog("选择文件",
+    return _dialog("Select File",
                    OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
-                   ["文本文件", "*.txt", "所有文件", "*.*"], 1, false)
+                   ["Text Files", "*.txt", "All Files", "*.*"], 1, false)
 end
 
 # 打开文件对话框（自定义过滤器）
@@ -190,9 +190,9 @@ end
 
 # 另存为对话框
 def save_file():
-    return _dialog("保存文件",
+    return _dialog("Save File",
                    OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
-                   ["文本文件", "*.txt", "所有文件", "*.*"], 1, true)
+                   ["Text Files", "*.txt", "All Files", "*.*"], 1, true)
 end
 
 # 另存为对话框（自定义过滤器）

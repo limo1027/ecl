@@ -23,10 +23,10 @@ OUT_DIR = os.path.join(HERE, "temp")
 
 # 预期编译失败的用例：编号 -> 报错里必须出现的文本
 EXPECT_COMPILE_FAIL = {
-    11: "期望 str，但得到 int",      # 检查器：__asm__ 返回类型
-    12: "必须返回 str",              # asm.py：编译期求值兜底
-    17: "不接受 any 类型",           # 检查器：泛型函数拒绝 any 实参
-    18: "不支持类型 'str'",          # 检查器：实参类型不在泛型白名单
+    11: "expected str, got int",          # 检查器：__asm__ 返回类型
+    12: "must return str",                # asm.py：编译期求值兜底
+    17: "does not accept the type 'any'", # 检查器：泛型函数拒绝 any 实参
+    18: "does not support type 'str'",    # 检查器：实参类型不在泛型白名单
 }
 
 TOTAL = 19
@@ -34,10 +34,10 @@ TOTAL = 19
 # 未捕获的运行时错误必须带「[行 X, 列 Y]」：AOT 和解释器都要有。
 # (名字, 源码, 两端输出里都必须出现的片段)
 CRASH_CASES = [
-    ("下标越界", "x <- [1, 2, 3]\nprint(x[10])\n", "[行 2, 列 8]"),
-    ("函数里越界",
+    ("index out of range", "x <- [1, 2, 3]\nprint(x[10])\n", "[Line 2, Col 8]"),
+    ("index out of range inside function",
      "def boom(x) -> int:\n    y <- x[5]\n    return y\nend\n"
-     "print(boom([1, 2]))\n", "[行 2, 列 11]"),
+     "print(boom([1, 2]))\n", "[Line 2, Col 11]"),
 ]
 
 
@@ -53,7 +53,7 @@ def check_crash_positions(python, failures):
             [python, ECL, "compile", path, "--remove-output", "--output", exe],
             capture_output=True, text=True, cwd=HERE)
         if r.returncode != 0:
-            print(f"[FAIL] 崩溃位置 {name}: 编译失败 "
+            print(f"[FAIL] crash position {name}: compile failed "
                   f"{(r.stdout + r.stderr).strip()[:160]}")
             failures.append(name)
             continue
@@ -65,13 +65,13 @@ def check_crash_positions(python, failures):
         run_out = (r.stdout or "") + (r.stderr or "")
 
         ok = True
-        for mode, out in (("AOT", aot_out), ("解释器", run_out)):
+        for mode, out in (("AOT", aot_out), ("interpreter", run_out)):
             if want not in out:
-                print(f"[FAIL] {mode} 崩溃位置 {name}: 输出里没有 {want!r}")
+                print(f"[FAIL] {mode} crash position {name}: missing {want!r} in output")
                 print(f"       got: {out.strip()[-200:]}")
                 ok = False
         if ok:
-            print(f"[PASS] 崩溃位置 {name}（{want}）")
+            print(f"[PASS] crash position {name} ({want})")
         else:
             failures.append(name)
 
@@ -87,26 +87,26 @@ def check_release_mode(python, failures):
         [python, ECL, "compile", path, "--release", "--remove-output",
          "--output", exe], capture_output=True, text=True, cwd=HERE)
     if r.returncode != 0:
-        print(f"[FAIL] release 崩溃用例编译失败: "
+        print(f"[FAIL] release crash case failed to compile: "
               f"{(r.stdout + r.stderr).strip()[:160]}")
-        failures.append("release 编译")
+        failures.append("release compile")
         return
     r = subprocess.run([exe], capture_output=True, text=True)
     out = ((r.stdout or "") + (r.stderr or "")).strip()
-    if "[行" in out:
-        print(f"[FAIL] release 构建仍带行列号: {out[-160:]}")
-        failures.append("release 行列号")
+    if "[Line" in out:
+        print(f"[FAIL] release build still includes line/column: {out[-160:]}")
+        failures.append("release line/column")
     elif "IndexError" not in out or r.returncode == 0:
-        print(f"[FAIL] release 构建丢了错误信息/退出码: "
+        print(f"[FAIL] release build dropped error info/exit code: "
               f"rc={r.returncode} {out[-160:]}")
-        failures.append("release 错误信息")
+        failures.append("release error info")
     else:
-        print(f"[PASS] release 崩溃不带行列号（{out}）")
+        print(f"[PASS] release crash omits line/column ({out})")
 
     # 正常程序：release 构建的 stdout 必须和解释器（debug）逐字节一致
     run_bin = os.path.join(OUT_DIR, "run_2.bin")
     if not os.path.exists(run_bin):
-        print("[FAIL] release: 缺少 test2 的 debug 输出，跳过比对")
+        print("[FAIL] release: missing debug output for test2, skipping comparison")
         failures.append("release test2")
         return
     src = os.path.join(HERE, "test2.ecl")
@@ -115,7 +115,7 @@ def check_release_mode(python, failures):
         [python, ECL, "compile", src, "--release", "--remove-output",
          "--output", exe], capture_output=True, text=True, cwd=HERE)
     if r.returncode != 0:
-        print(f"[FAIL] release 编译 test2 失败: "
+        print(f"[FAIL] release compile of test2 failed: "
               f"{(r.stdout + r.stderr).strip()[:160]}")
         failures.append("release test2")
         return
@@ -127,11 +127,11 @@ def check_release_mode(python, failures):
     with open(run_bin, "rb") as f:
         b = f.read().replace(b"\r\n", b"\n")
     if a != b:
-        print(f"[FAIL] release 构建的 test2 输出与 debug 不一致 "
+        print(f"[FAIL] release test2 output differs from debug "
               f"(aot={len(a)}B run={len(b)}B)")
-        failures.append("release test2 输出")
+        failures.append("release test2 output")
     else:
-        print("[PASS] release 构建正常程序输出与 debug 一致")
+        print("[PASS] release normal program output matches debug")
 
 
 def main():
@@ -146,7 +146,7 @@ def main():
         exe = os.path.join(OUT_DIR, f"test{i}.exe")
 
         if not os.path.exists(src):
-            print(f"[FAIL] test{i}: 找不到 {src}")
+            print(f"[FAIL] test{i}: cannot find {src}")
             failures.append(i)
             continue
 
@@ -158,14 +158,14 @@ def main():
         if want_fail is not None:
             out = (r.stdout or "") + (r.stderr or "")
             if r.returncode == 0:
-                print(f"[FAIL] test{i}: 本该编译失败，却编译成功了")
+                print(f"[FAIL] test{i}: expected compile failure, but it succeeded")
                 failures.append(i)
             elif want_fail not in out:
-                print(f"[FAIL] test{i}: 报错信息里没有 {want_fail!r}")
+                print(f"[FAIL] test{i}: error message does not contain {want_fail!r}")
                 print(f"       got: {out.strip()[:200]}")
                 failures.append(i)
             else:
-                print(f"[PASS] test{i}（预期编译失败）")
+                print(f"[PASS] test{i} (expected compile failure)")
             continue
 
         if r.returncode != 0:

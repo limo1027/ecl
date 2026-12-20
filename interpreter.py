@@ -120,7 +120,7 @@ class Interpreter:
 
     def install_dll(self, path, descs, scope=None):
         if not self.allow_dll:
-            self.error("dll_import 已被 --no-dll 禁用", None, 'RuntimeError')
+            self.error("dll_import has been disabled by --no-dll", None, 'RuntimeError')
         from dll_support import LazyNativeFunction
         registry = self._struct_registry()
         for decl in descs:
@@ -224,12 +224,12 @@ class Interpreter:
 
     def _builtin_len(self, obj):
         if obj is UNKNOWN:
-            self.error("unknown 没有长度", None, 'TypeError')
+            self.error("unknown has no length", None, 'TypeError')
         try:
             return len(obj)
         except TypeError:
             self.error(
-                f"{self._builtin_type(obj)} 没有长度", None, 'TypeError')
+                f"{self._builtin_type(obj)} has no length", None, 'TypeError')
 
     def _builtin_pop(self, iterable):
         return iterable.pop()
@@ -247,7 +247,7 @@ class Interpreter:
             if callable(obj.attrs.get('__iter__')):
                 return obj.attrs['__iter__']()
             self.error(
-                f"对象 '{obj.cls.name}' 不可迭代（没有 __iter__）",
+                f"object '{obj.cls.name}' is not iterable (no __iter__)",
                 node, 'TypeError')
         if isinstance(obj, dict):
             return EclIterator(iter(list(obj.keys())))
@@ -257,14 +257,14 @@ class Interpreter:
             except TypeError:
                 pass
         self.error(
-            f"{self._builtin_type(obj)} 不可迭代", node, 'TypeError')
+            f"{self._builtin_type(obj)} is not iterable", node, 'TypeError')
 
     def iter_next(self, it, node=None):
         """`it.__next__()`：StopIteration 会作为 EclException 抛出。"""
         method = self.get_attr_opt(it, '__next__')
         if method is NULL or not callable(method):
             self.error(
-                f"{self._builtin_type(it)} 不是迭代器（没有 __next__）",
+                f"{self._builtin_type(it)} is not an iterator (no __next__)",
                 node, 'TypeError')
         return self.call_value(method, [], {})
 
@@ -272,7 +272,7 @@ class Interpreter:
         try:
             return next(it)
         except StopIteration:
-            self.error("迭代器已耗尽", None, 'StopIteration')
+            self.error("iterator is exhausted", None, 'StopIteration')
 
     def _iter_values(self, obj):
         """按 ECL 迭代协议把可迭代对象收集成 Python list（内置函数用）。"""
@@ -326,7 +326,7 @@ class Interpreter:
 
     def _builtin_int(self, obj):
         if obj is UNKNOWN:
-            self.error("不能把 unknown 转换为 int", None, 'TypeError')
+            self.error("cannot convert unknown to int", None, 'TypeError')
         if obj is NULL:
             return NULL
         try:
@@ -339,7 +339,7 @@ class Interpreter:
             return int(obj)
         except (ValueError, TypeError):
             self.error(
-                f"无法将 {self._builtin_type(obj)} 转换为 int",
+                f"cannot convert {self._builtin_type(obj)} to int",
                 None, 'TypeError')
 
     def _builtin_i64(self, obj):
@@ -351,12 +351,12 @@ class Interpreter:
             return I64(obj)
         except (ValueError, TypeError):
             self.error(
-                f"无法将 {self._builtin_type(obj)} 转换为 i64",
+                f"cannot convert {self._builtin_type(obj)} to i64",
                 None, 'TypeError')
 
     def _builtin_float(self, obj):
         if obj is UNKNOWN:
-            self.error("不能把 unknown 转换为 float", None, 'TypeError')
+            self.error("cannot convert unknown to float", None, 'TypeError')
         if obj is NULL:
             return NULL
         if isinstance(obj, (I64, Decimal)):
@@ -365,12 +365,12 @@ class Interpreter:
             return float(obj)
         except (ValueError, TypeError):
             self.error(
-                f"无法将 {self._builtin_type(obj)} 转换为 float",
+                f"cannot convert {self._builtin_type(obj)} to float",
                 None, 'TypeError')
 
     def _builtin_double(self, obj):
         if obj is UNKNOWN:
-            self.error("不能把 unknown 转换为 double", None, 'TypeError')
+            self.error("cannot convert unknown to double", None, 'TypeError')
         if obj is NULL:
             return NULL
         if isinstance(obj, Decimal):
@@ -381,7 +381,7 @@ class Interpreter:
             return Decimal(str(obj))
         except InvalidOperation:
             self.error(
-                f"无法将 {self._builtin_type(obj)} 转换为 double",
+                f"cannot convert {self._builtin_type(obj)} to double",
                 None, 'TypeError')
 
     def _builtin_bool(self, obj):
@@ -389,7 +389,7 @@ class Interpreter:
 
     def _builtin_code(self, s):
         if not isinstance(s, str):
-            self.error("code() 的参数必须是 str", None, 'TypeError')
+            self.error("code() argument must be str", None, 'TypeError')
         return CodeObject(s, self.globals, self)
 
     def _builtin_range(self, *args):
@@ -399,7 +399,7 @@ class Interpreter:
         if obj is None:
             return []
         if obj is NULL or obj is UNKNOWN:
-            self.error("无法转换 null/unknown 为 list", None, 'TypeError')
+            self.error("cannot convert null/unknown to list", None, 'TypeError')
         if isinstance(obj, EclInstance):
             # 没有 __iter__ 的实例退回旧行为 [obj]
             if obj.cls.find_method('__iter__') is None \
@@ -415,7 +415,7 @@ class Interpreter:
         if obj is None:
             return ()
         if obj is NULL or obj is UNKNOWN:
-            self.error("无法转换 null/unknown 为 tuple", None, 'TypeError')
+            self.error("cannot convert null/unknown to tuple", None, 'TypeError')
         if isinstance(obj, dict):
             return tuple(obj.keys())
         if isinstance(obj, EclInstance):
@@ -437,21 +437,21 @@ class Interpreter:
             try:
                 return dict(obj)
             except (TypeError, ValueError):
-                self.error("dict() 需要键值对序列", None, 'TypeError')
+                self.error("dict() requires a sequence of key-value pairs", None, 'TypeError')
         self.error(
-            f"无法将 {self._builtin_type(obj)} 转换为 dict",
+            f"cannot convert {self._builtin_type(obj)} to dict",
             None, 'TypeError')
 
     def _builtin_slice(self, seq, start, end):
         if seq is UNKNOWN:
-            self.error("不能对 unknown 切片", None, 'TypeError')
+            self.error("cannot slice unknown", None, 'TypeError')
         return seq[int(start):int(end)]
 
     # ---------- 数学 ----------
 
     def _builtin_abs(self, x):
         if x is UNKNOWN:
-            self.error("unknown 不能参与运算", None, 'TypeError')
+            self.error("unknown cannot be used in operations", None, 'TypeError')
         return abs(x)
 
     def _builtin_max(self, *args):
@@ -522,7 +522,7 @@ class Interpreter:
     def _builtin_new_buffer(self, size):
         n = int(size)
         if n <= 0:
-            self.error("new_buffer 大小必须大于 0", None, 'ValueError')
+            self.error("new_buffer size must be greater than 0", None, 'ValueError')
         return EclBuffer(n)
 
     def _str_bytes_address(self, s):
@@ -540,14 +540,14 @@ class Interpreter:
         """
         if isinstance(ptr, bool) or not isinstance(ptr, int):
             self.error(
-                f"str_from_ptr 的地址必须是整数，得到 {self._builtin_type(ptr)}",
+                f"str_from_ptr address must be an integer, got {self._builtin_type(ptr)}",
                 None, 'TypeError')
         addr = int(ptr)
         if length is None:
             n = -1
         elif isinstance(length, bool) or not isinstance(length, int):
             self.error(
-                f"str_from_ptr 的长度必须是整数，得到 {self._builtin_type(length)}",
+                f"str_from_ptr length must be an integer, got {self._builtin_type(length)}",
                 None, 'TypeError')
         else:
             n = int(length)
@@ -556,11 +556,11 @@ class Interpreter:
         if addr == 0:
             if n == 0:
                 return ""
-            self.error("str_from_ptr 地址为空", None, 'ValueError')
+            self.error("str_from_ptr address is null", None, 'ValueError')
         try:
             raw = ctypes.string_at(addr, n) if n >= 0 else ctypes.string_at(addr)
         except Exception as e:
-            self.error(f"str_from_ptr 读取内存失败: {e}", None, 'RuntimeError')
+            self.error(f"str_from_ptr failed to read memory: {e}", None, 'RuntimeError')
         return raw.decode('utf-8', errors='replace')
 
     def _builtin_sizeof(self, obj):
@@ -572,7 +572,7 @@ class Interpreter:
             return len(obj)
         except TypeError:
             self.error(
-                f"{self._builtin_type(obj)} 没有大小", None, 'TypeError')
+                f"{self._builtin_type(obj)} has no size", None, 'TypeError')
 
     def _builtin_clone(self, obj):
         try:
@@ -588,7 +588,7 @@ class Interpreter:
             return hash(obj)
         except TypeError:
             self.error(
-                f"{self._builtin_type(obj)} 不可哈希", None, 'TypeError')
+                f"{self._builtin_type(obj)} is not hashable", None, 'TypeError')
 
     def _builtin_exit(self, code=0):
         raise SystemExit(int(code))
@@ -647,7 +647,7 @@ class Interpreter:
         if type_name is None or type_name in ('any',):
             return value
         if value is UNKNOWN:
-            self.error("unknown 不能作为右值参与转换", node, 'TypeError')
+            self.error("unknown cannot be used as an rvalue in conversion", node, 'TypeError')
         if value is NULL:
             return NULL
         base = type_name.split('[')[0].strip().split()[0]
@@ -779,7 +779,7 @@ class Interpreter:
             return bool(a == b) if kind == 'eq' else bool(a != b)
 
         if a is UNKNOWN or b is UNKNOWN:
-            self.error("unknown 不能参与运算", None, 'TypeError')
+            self.error("unknown cannot be used in operations", None, 'TypeError')
 
         a, b = self._normalize_numeric(a, b)
 
@@ -793,15 +793,15 @@ class Interpreter:
                 result = a * b
             elif op == '/':
                 if b == 0:
-                    self.error("除零错误", None, 'ZeroDivisionError')
+                    self.error("division by zero", None, 'ZeroDivisionError')
                 result = a / b
             elif op == '//':
                 if b == 0:
-                    self.error("除零错误", None, 'ZeroDivisionError')
+                    self.error("division by zero", None, 'ZeroDivisionError')
                 result = a // b
             elif op == '%':
                 if b == 0:
-                    self.error("除零错误", None, 'ZeroDivisionError')
+                    self.error("division by zero", None, 'ZeroDivisionError')
                 result = a % b
             elif op == '**':
                 result = a ** b
@@ -826,30 +826,30 @@ class Interpreter:
 
             if result is NotImplemented:
                 self.error(
-                    f"类型不支持运算: {self._builtin_type(a)} {op} "
+                    f"operation not supported for types: {self._builtin_type(a)} {op} "
                     f"{self._builtin_type(b)}",
                     None, 'TypeError')
             return result
         except EclException:
             raise
         except ZeroDivisionError:
-            self.error("除零错误", None, 'ZeroDivisionError')
+            self.error("division by zero", None, 'ZeroDivisionError')
         except TypeError as e:
-            self.error(f"类型错误: {e}", None, 'TypeError')
+            self.error(f"type error: {e}", None, 'TypeError')
         except Exception as e:
-            self.error(f"运算错误: {e}", None, type(e).__name__)
-        self.error(f"未知运算符: {op}", None)
+            self.error(f"operation error: {e}", None, type(e).__name__)
+        self.error(f"unknown operator: {op}", None)
 
     def native_unary(self, op, a):
         if a is UNKNOWN:
-            self.error("unknown 不能参与运算", None, 'TypeError')
+            self.error("unknown cannot be used in operations", None, 'TypeError')
         if op == '-':
             return -a
         if op == '~':
             return ~a
         if op in ('!', 'not'):
             return not self._truthy(a)
-        self.error(f"未知一元运算符: {op}", None)
+        self.error(f"unknown unary operator: {op}", None)
 
     def apply_binary(self, op, a, b):
         magic = self.try_magic_method(a, b, op)
@@ -864,7 +864,7 @@ class Interpreter:
             '<<': 'lshift', '>>': 'rshift',
         }.get(op)
         if kind is None:
-            self.error(f"未知二元运算符: {op}", None)
+            self.error(f"unknown binary operator: {op}", None)
         return self.native_binop(kind, a, b)
 
     def apply_unary(self, op, a):
@@ -938,7 +938,7 @@ class Interpreter:
             # 与 AOT 一致：&str 得到 UTF-8 字节首地址（NUL 结尾）
             return self._str_bytes_address(obj)
         self.error(
-            f"不能对 {self._builtin_type(obj)} 取地址", None, 'TypeError')
+            f"cannot take the address of {self._builtin_type(obj)}", None, 'TypeError')
 
     def get_attr(self, obj, name):
         # ---------- 生成器 / 迭代器 ----------
@@ -950,14 +950,14 @@ class Interpreter:
             if name.startswith('__') and name.endswith('__'):
                 return NULL
             self.error(
-                f"iterator 没有属性 '{name}'", None, 'AttributeError')
+                f"iterator has no attribute '{name}'", None, 'AttributeError')
 
         # ---------- CodeObject ----------
         if isinstance(obj, CodeObject):
             if name == 'run':
                 return obj.run
             self.error(
-                f"code 对象没有属性 '{name}'", None, 'AttributeError')
+                f"code object has no attribute '{name}'", None, 'AttributeError')
 
         # ---------- GlobalView ----------
         if isinstance(obj, GlobalView):
@@ -971,7 +971,7 @@ class Interpreter:
             if name in obj.cells:
                 return obj.cells[name].value
             self.error(
-                f"global 对象没有变量 '{name}'", None, 'AttributeError')
+                f"global object has no variable '{name}'", None, 'AttributeError')
 
         # ---------- ScopeView (last) ----------
         if isinstance(obj, ScopeView):
@@ -998,7 +998,7 @@ class Interpreter:
             if name.startswith('__') and name.endswith('__'):
                 return NULL
             self.error(
-                f"对象 '{obj.cls.name}' 没有属性 '{name}'",
+                f"object '{obj.cls.name}' has no attribute '{name}'",
                 None, 'AttributeError')
 
         # ---------- EclClass ----------
@@ -1017,7 +1017,7 @@ class Interpreter:
             if name.startswith('__') and name.endswith('__'):
                 return NULL
             self.error(
-                f"类 '{obj.name}' 没有属性 '{name}'",
+                f"class '{obj.name}' has no attribute '{name}'",
                 None, 'AttributeError')
 
         # ---------- 原生类型 ----------
@@ -1061,7 +1061,7 @@ class Interpreter:
             return getattr(obj, name)
         except AttributeError:
             self.error(
-                f"对象没有属性 '{name}'", None, 'AttributeError')
+                f"object has no attribute '{name}'", None, 'AttributeError')
 
     def get_attr_opt(self, obj, name):
         try:
@@ -1101,7 +1101,7 @@ class Interpreter:
             setattr(obj, name, val)
         except AttributeError:
             self.error(
-                f"对象不支持属性赋值: {name}", None, 'AttributeError')
+                f"object does not support attribute assignment: {name}", None, 'AttributeError')
 
     # ============================================================
     # 调用
@@ -1120,7 +1120,7 @@ class Interpreter:
         if getattr(func, 'is_int_func', False):
             if kwargs:
                 self.error(
-                    f"int 特化函数 {func.name} 暂不支持关键字调用",
+                    f"int-specialized function {func.name} does not support keyword arguments yet",
                     None, 'TypeError')
             return self._ensure_int_vm().call_int_func(func, list(args))
 
@@ -1128,10 +1128,10 @@ class Interpreter:
             method = func.cls.find_method('__call__')
             if method is not None:
                 return self.call_method_ir(method, func, args, kwargs)
-            self.error("对象不可调用（没有 __call__）", None, 'TypeError')
+            self.error("object is not callable (no __call__)", None, 'TypeError')
 
         if not callable(func):
-            self.error(f"对象不可调用: {func!r}", None, 'TypeError')
+            self.error(f"object is not callable: {func!r}", None, 'TypeError')
 
         try:
             return func(*args, **kwargs)
@@ -1140,9 +1140,9 @@ class Interpreter:
         except SystemExit:
             raise
         except TypeError as e:
-            self.error(f"调用参数错误: {e}", None, 'TypeError')
+            self.error(f"invalid call arguments: {e}", None, 'TypeError')
         except Exception as e:
-            self.error(f"调用错误: {e}", None, type(e).__name__)
+            self.error(f"call error: {e}", None, type(e).__name__)
 
     def _bind_bases(self, scope, instance):
         """把实例所属类的所有基类名绑定为 BaseProxy。"""
@@ -1206,7 +1206,7 @@ class Interpreter:
                 val = fn.defaults[pname]
             else:
                 self.error(
-                    f"函数 '{fn.name}' 缺少参数 '{pname}'",
+                    f"function '{fn.name}' is missing argument '{pname}'",
                     None, 'TypeError')
 
             if p.get('type'):
@@ -1214,14 +1214,14 @@ class Interpreter:
             scope[pname] = Cell(val)
 
         if pos < len(args):
-            self.error(f"函数 '{fn.name}' 参数过多", None, 'TypeError')
+            self.error(f"function '{fn.name}' got too many arguments", None, 'TypeError')
 
         extra_kw = {}
         for k, v in kwargs.items():
             if k in positional_names:
                 self.error(
-                    f"函数 '{fn.name}' 的关键字参数 '{k}' "
-                    f"与位置参数冲突",
+                    f"function '{fn.name}' keyword argument '{k}' "
+                    f"conflicts with a positional argument",
                     None, 'TypeError')
             if k in param_names:
                 continue
@@ -1229,7 +1229,7 @@ class Interpreter:
                 extra_kw[k] = v
             else:
                 self.error(
-                    f"函数 '{fn.name}' 收到未知关键字参数 '{k}'",
+                    f"function '{fn.name}' got an unknown keyword argument '{k}'",
                     None, 'TypeError')
 
         if fn.kwargs:
@@ -1263,7 +1263,7 @@ class Interpreter:
                 closure=getattr(instance.cls, 'def_scope', None))
             return self.call_function_ir(
                 fn, tuple(args), kwargs, self_instance=instance)
-        self.error("call_method_ir 不支持 AST 版方法", None)
+        self.error("call_method_ir does not support AST methods", None)
 
     def call_overload(self, ov, args, kwargs):
         supplied = len(args)
@@ -1280,7 +1280,7 @@ class Interpreter:
 
         if not candidates:
             self.error(
-                f"函数 '{ov.name}' 没有匹配的重载（传入 {supplied} 个参数）",
+                f"no overload of function '{ov.name}' matches ({supplied} arguments passed)",
                 None, 'TypeError')
 
         def score(fn, index):
@@ -1313,7 +1313,7 @@ class Interpreter:
             pass
         except YieldSignal:
             # 顶层/code 字符串里的 yield 没有被生成器包装
-            self.error("yield 只能在函数体里使用", None, 'SyntaxError')
+            self.error("yield can only be used inside a function body", None, 'SyntaxError')
         return None
 
     def run_ops(self, code, exception_table=None, scope=None):
@@ -1334,7 +1334,7 @@ class Interpreter:
         except ReturnSignal as r:
             return r.value
         except YieldSignal:
-            self.error("yield 只能在函数体里使用", None, 'SyntaxError')
+            self.error("yield can only be used inside a function body", None, 'SyntaxError')
         return None
 
     # ============================================================

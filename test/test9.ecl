@@ -11,30 +11,30 @@ from unittest import check, finish
 
 s <- "中文ab"
 
-check("len(str) 按码点算", len(s) == 4)
-check("下标按码点取单字符", s[0] == "中" and s[1] == "文" and s[2] == "a" and s[3] == "b")
-check("负下标从末尾数", s[-1] == "b" and s[-3] == "文")
+check("len(str) counts code points", len(s) == 4)
+check("indexing returns one code point", s[0] == "中" and s[1] == "文" and s[2] == "a" and s[3] == "b")
+check("negative indices count from the end", s[-1] == "b" and s[-3] == "文")
 
 chars <- []
 for c in s:
     chars.append(c)
 end
-check("for 迭代按码点", chars == ["中", "文", "a", "b"])
-check("list(str) 按码点", list(s) == ["中", "文", "a", "b"])
+check("for iterates by code point", chars == ["中", "文", "a", "b"])
+check("list(str) uses code points", list(s) == ["中", "文", "a", "b"])
 
-check("str 重复", s * 2 == "中文ab中文ab")
-check("list 重复", [1, 2, 3] * 2 == [1, 2, 3, 1, 2, 3])
-check("重复 0 次得空", len("[x]" * 0) == 0 and len([9] * 0) == 0)
+check("str repetition", s * 2 == "中文ab中文ab")
+check("list repetition", [1, 2, 3] * 2 == [1, 2, 3, 1, 2, 3])
+check("repeating 0 times yields empty", len("[x]" * 0) == 0 and len([9] * 0) == 0)
 
-check("slice(str) 按码点且返回 str",
+check("slice(str) indexes code points and returns str",
       slice(s, 0, 2) == "中文" and slice(s, 1, 4) == "文ab" and
       slice(s, 2, 2) == "" and slice(s, 4, 99) == "" and
       slice(s, -2, 4) == "ab")
 
 # chr / ord：码点 <-> UTF-8 字符串（bf_runner 用来自带输出字符）
-check("chr/ord 基本", chr(65) == "A" and ord("A") == 65)
-check("chr/ord 多字节 UTF-8", chr(0\x4E2D) == "中" and ord("中") == 0\x4E2D)
-check("chr/ord 往返（含 4 字节）",
+check("chr/ord basics", chr(65) == "A" and ord("A") == 65)
+check("chr/ord multibyte UTF-8", chr(0\x4E2D) == "中" and ord("中") == 0\x4E2D)
+check("chr/ord round trip (including 4-byte)",
       ord(chr(0\x1F600)) == 0\x1F600 and len(chr(0\x1F600)) == 1)
 
 finish()

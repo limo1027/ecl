@@ -627,19 +627,19 @@ class AsmGenerator:
         它的副作用（print 等）在编译期体现。
         """
         if not self.asm:
-            print("编译asm错误: 不允许在用了--no-asm的情况下用__asm__魔法方法", file=sys.stderr)
+            print("asm compilation error: __asm__ magic methods cannot be used with --no-asm", file=sys.stderr)
             sys.exit(1)
         cls_name, mname, sub_code = op[1], op[2], op[3]
         try:
             value = self._asm_interpolator().run_ops(sub_code)
         except Exception as e:
             raise NotImplementedError(
-                f"{cls_name}.{mname} 编译期执行失败: "
+                f"{cls_name}.{mname} failed during compile-time execution: "
                 f"{type(e).__name__}: {e}") from e
         if not isinstance(value, str):
             raise NotImplementedError(
-                f"{cls_name}.{mname} 必须返回 str"
-                f"（实际返回 {type(value).__name__}）")
+                f"{cls_name}.{mname} must return str"
+                f" (got {type(value).__name__})")
         return value
 
     def gen_asm_method(self, op, asm_text):
@@ -1107,7 +1107,7 @@ class AsmGenerator:
             self.gen_free_attr(op)
         else:
             raise NotImplementedError(
-                f"AOT 后端暂不支持指令 '{kind}'（该特性目前仅解释器支持）")
+                f"AOT backend does not support instruction '{kind}' yet (this feature is currently interpreter-only)")
 
     def gen_free(self, op):
         _, dest, args = op

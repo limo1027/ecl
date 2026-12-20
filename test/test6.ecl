@@ -21,7 +21,7 @@ class asm_tool:
     end
 
     def __asm__() -> str:
-        print("[compile-time] 生成 asm_tool.__asm__")
+        print("[compile-time] generating asm_tool.__asm__")
         body <- ""
         for i in 1..=2:
             body <- body + "nop\n"
@@ -64,18 +64,18 @@ end
 
 # 普通方法照常可用（__asm__ 不进运行期方法表，其它方法要在）
 t <- asm_tool()
-check("类的普通方法不受影响", t.helper(41) == 42)
-check("asm 返回真实 Value", @@asm_tool("x", 2, 3) == 42)
-check("编译期算好的值进入 MASM", @@asm_sum2() == 123)
-check("零实参调用（rdx = 0）", type(@@asm_noargs()) == "none")
+check("regular class methods are unaffected", t.helper(41) == 42)
+check("asm returns a real Value", @@asm_tool("x", 2, 3) == 42)
+check("compile-time computed value goes into MASM", @@asm_sum2() == 123)
+check("zero-argument call (rdx = 0)", type(@@asm_noargs()) == "none")
 
 n <- 0
 for i in 1..=3:
     n <- n + i
 end
-check("同一程序里的普通循环照常", n == 6)
+check("regular loop in same program still works", n == 6)
 
 @@asm_tool("again")
-check("多实参重复调用稳定", true)
+check("repeated multi-argument calls are stable", true)
 
 finish()

@@ -19,7 +19,7 @@ class EclException(Exception):
     def format_with_pos(self):
         """程序崩溃时的输出：带上运行时错误的行列号。"""
         if self.line:
-            return (f"[行 {self.line}, 列 {self.col}] "
+            return (f"[Line {self.line}, Col {self.col}] "
                     f"{self.exc_type}: {self.message}")
         return str(self)
 
@@ -42,7 +42,7 @@ class CheckError(Exception):
         self.line = line
         self.col = col
         if line:
-            super().__init__(f"[行 {line}, 列 {col}] {message}")
+            super().__init__(f"[Line {line}, Col {col}] {message}")
         else:
             super().__init__(message)
 
@@ -56,7 +56,7 @@ class ParseError(Exception):
         self.message = message
         self.line = line
         self.col = col
-        super().__init__(f"[行 {line}, 列 {col}] {message}")
+        super().__init__(f"[Line {line}, Col {col}] {message}")
 
 
 class LexerError(Exception):
@@ -64,7 +64,7 @@ class LexerError(Exception):
         self.message = message
         self.line = line
         self.col = col
-        super().__init__(f"[行 {line}, 列 {col}] {message}")
+        super().__init__(f"[Line {line}, Col {col}] {message}")
 
 
 class ConstChangingError(EclException):

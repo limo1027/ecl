@@ -17,5 +17,5 @@ end
 
 @@asm_bad("x")
 
-check("不会执行到这里", false)
+check("never reaches here", false)
 finish()

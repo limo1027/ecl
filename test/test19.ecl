@@ -25,34 +25,34 @@ def gen0() -> generator:
 end
 
 g0 <- gen0()
-check("调用生成器不执行函数体", side == 0)
-check("生成器类型是 generator", type(g0) == "generator")
-check("生成器满足 is generator", g0 is generator)
+check("calling generator does not execute body", side == 0)
+check("generator type is generator", type(g0) == "generator")
+check("generator satisfies is generator", g0 is generator)
 
 vals <- []
 for x in g0:
     vals <- vals + [x]
 end
-check("for 迭代生成器", vals == [1, 2])
-check("迭代后函数体已执行", side == 1)
-check("list(gen()) 可用", list(gen0()) == [1, 2])
-check("生成器只能迭代一次", list(g0) == [])
+check("for iterates generator", vals == [1, 2])
+check("function body has run after iteration", side == 1)
+check("list(gen()) works", list(gen0()) == [1, 2])
+check("generator can only be iterated once", list(g0) == [])
 
 # ---------- 2. 显式 __next__ 与耗尽 ----------
 g1 <- gen0()
-check("生成器 __next__ 第一个值", g1.__next__() == 1)
-check("生成器 __next__ 第二个值", g1.__next__() == 2)
+check("generator __next__ first value", g1.__next__() == 1)
+check("generator __next__ second value", g1.__next__() == 2)
 stopped <- false
 try:
     g1.__next__()
 except StopIteration:
     stopped <- true
 end
-check("生成器耗尽抛 StopIteration", stopped)
+check("exhausted generator raises StopIteration", stopped)
 
 gpart <- gen0()
 first <- gpart.__next__()
-check("部分消费后再 list", first == 1 and list(gpart) == [2])
+check("partial consumption then list", first == 1 and list(gpart) == [2])
 
 # ---------- 3. yield 是表达式 / 无值 yield ----------
 def echo():
@@ -60,14 +60,14 @@ def echo():
     yield x
 end
 
-check("yield 表达式的值是 none", list(echo()) == [7, none])
+check("yield expression value is none", list(echo()) == [7, none])
 
 def empty_yield():
     yield
     yield
 end
 
-check("yield 无值产出 none", list(empty_yield()) == [none, none])
+check("valueless yield produces none", list(empty_yield()) == [none, none])
 
 # ---------- 4. while / 嵌套循环 / 嵌套生成器 ----------
 def squares(n):
@@ -78,7 +78,7 @@ def squares(n):
     end
 end
 
-check("while 循环里的 yield", list(squares(4)) == [0, 1, 4, 9])
+check("yield inside while loop", list(squares(4)) == [0, 1, 4, 9])
 
 def outer():
     for v in squares(3):
@@ -86,7 +86,7 @@ def outer():
     end
 end
 
-check("生成器里迭代另一个生成器", list(outer()) == [1, 2, 5])
+check("iterating another generator inside generator", list(outer()) == [1, 2, 5])
 
 def add(base, items):
     for v in items:
@@ -94,7 +94,7 @@ def add(base, items):
     end
 end
 
-check("带参数的生成器", list(add(10, [1, 2, 3])) == [11, 12, 13])
+check("generator with arguments", list(add(10, [1, 2, 3])) == [11, 12, 13])
 
 # ---------- 5. return 结束生成器 ----------
 def early():
@@ -103,7 +103,7 @@ def early():
     yield 2
 end
 
-check("生成器里的 return 无值结束", list(early()) == [1])
+check("valueless return ends generator", list(early()) == [1])
 
 # ---------- 6. 类方法生成器 ----------
 class Seq:
@@ -118,7 +118,7 @@ class Seq:
     end
 end
 
-check("类方法生成器", list(Seq().items()) == [0, 1, 2])
+check("class method generator", list(Seq().items()) == [0, 1, 2])
 
 # ---------- 7. try/finally：正常耗尽时 finally 执行 ----------
 fin_count <- 0
@@ -132,8 +132,8 @@ def with_finally():
     end
 end
 
-check("try/finally 里的生成器值", list(with_finally()) == ["a", "b"])
-check("生成器正常耗尽执行 finally", fin_count == 1)
+check("generator values inside try/finally", list(with_finally()) == ["a", "b"])
+check("normal exhaustion runs finally", fin_count == 1)
 
 # ---------- 8. 自定义迭代协议 ----------
 class Countdown:
@@ -157,13 +157,13 @@ class Countdown:
     end
 end
 
-check("自定义迭代器 list()", list(Countdown(3)) == [3, 2, 1])
+check("custom iterator with list()", list(Countdown(3)) == [3, 2, 1])
 
 cd_vals <- []
 for c in Countdown(2):
     cd_vals <- cd_vals + [c]
 end
-check("自定义迭代器 for", cd_vals == [2, 1])
+check("custom iterator with for", cd_vals == [2, 1])
 
 class Repeater:
     def __iter__() -> any:
@@ -171,7 +171,7 @@ class Repeater:
     end
 end
 
-check("容器的 __iter__ 返回另一个迭代器", list(Repeater()) == [2, 1])
+check("container __iter__ returns another iterator", list(Repeater()) == [2, 1])
 
 class NoIter:
 end
@@ -184,7 +184,7 @@ try:
 except TypeError:
     no_iter_err <- true
 end
-check("没有 __iter__ 的对象 for 抛 TypeError", no_iter_err)
+check("for on object without __iter__ raises TypeError", no_iter_err)
 
 # ---------- 9. 内建容器的迭代协议 ----------
 lst <- [10, 20, 30]
@@ -197,23 +197,23 @@ try:
 except StopIteration:
     lit_stop <- true
 end
-check("list 迭代器耗尽抛 StopIteration", lit_stop)
+check("exhausted list iterator raises StopIteration", lit_stop)
 
-check("list() 迭代 list", list(lst) == [10, 20, 30])
-check("list() 迭代 tuple", list((1, 2)) == [1, 2])
-check("list() 迭代 str", list("abc") == ["a", "b", "c"])
-check("list() 迭代 dict 得到键", list({"a": 1, "b": 2}) == ["a", "b"])
+check("list() iterates list", list(lst) == [10, 20, 30])
+check("list() iterates tuple", list((1, 2)) == [1, 2])
+check("list() iterates str", list("abc") == ["a", "b", "c"])
+check("list() iterates dict keys", list({"a": 1, "b": 2}) == ["a", "b"])
 
 buf <- new_buffer(3)
 buf[0] <- 65
 buf[1] <- 66
 buf[2] <- 67
-check("list() 迭代 buffer", list(buf) == [65, 66, 67])
+check("list() iterates buffer", list(buf) == [65, 66, 67])
 buf_vals <- []
 for b in buf:
     buf_vals <- buf_vals + [b]
 end
-check("for 迭代 buffer", buf_vals == [65, 66, 67])
+check("for iterates buffer", buf_vals == [65, 66, 67])
 
 # ---------- 10. StopIteration 内建异常 ----------
 stop_caught <- false
@@ -222,8 +222,8 @@ try:
 except StopIteration:
     stop_caught <- true
 end
-check("StopIteration 可被 except 捕获", stop_caught)
-check("StopIteration 是 Exception 的子类", StopIteration is Exception)
+check("StopIteration can be caught by except", stop_caught)
+check("StopIteration is a subclass of Exception", StopIteration is Exception)
 
 # ---------- 11. for 里的 continue / break ----------
 def nums():
@@ -244,7 +244,7 @@ for n in nums():
     end
     kept <- kept + [n]
 end
-check("for 里的 continue/break", kept == [0, 2, 3])
+check("continue/break inside for", kept == [0, 2, 3])
 
 # ---------- 12. yield 在表达式中间 / 循环里 / 带参数 ----------
 def expr_gen():
@@ -254,7 +254,7 @@ def expr_gen():
     yield y
 end
 
-check("yield 表达式中间值跨挂起保存", list(expr_gen()) == [1, 2, none, true])
+check("yield expression intermediate values persist across suspension", list(expr_gen()) == [1, 2, none, true])
 
 def list_gen(items):
     for v in items:
@@ -262,7 +262,7 @@ def list_gen(items):
     end
 end
 
-check("生成器里的 for-in 循环", list(list_gen([1, 2, 3])) == [2, 4, 6])
+check("for-in loop inside generator", list(list_gen([1, 2, 3])) == [2, 4, 6])
 
 def range_gen():
     for i in 1..=3:
@@ -270,7 +270,7 @@ def range_gen():
     end
 end
 
-check("生成器里的 range 循环", list(range_gen()) == [10, 20, 30])
+check("range loop inside generator", list(range_gen()) == [10, 20, 30])
 
 def count_gen():
     int k <- 0
@@ -280,14 +280,14 @@ def count_gen():
     end
 end
 
-check("生成器里的计数循环", list(count_gen()) == [0, 1, 2])
+check("count loop inside generator", list(count_gen()) == [0, 1, 2])
 
 def default_gen(int a = 3):
     yield a
     yield a + 1
 end
 
-check("生成器默认参数", list(default_gen()) == [3, 4] and
+check("generator default arguments", list(default_gen()) == [3, 4] and
       list(default_gen(9)) == [9, 10])
 
 def varargs_gen(*args):
@@ -296,14 +296,14 @@ def varargs_gen(*args):
     end
 end
 
-check("生成器 *args", list(varargs_gen(1, 2, 3)) == [1, 2, 3])
+check("generator *args", list(varargs_gen(1, 2, 3)) == [1, 2, 3])
 
 def kwargs_gen(**kw):
     yield kw.get("a", 0)
     yield kw.get("b", 0)
 end
 
-check("生成器 **kwargs", list(kwargs_gen(a=4, b=5)) == [4, 5])
+check("generator **kwargs", list(kwargs_gen(a=4, b=5)) == [4, 5])
 
 def make_gen(int offset):
     def inner_gen():
@@ -314,7 +314,7 @@ def make_gen(int offset):
 end
 
 make_f <- make_gen(10)
-check("嵌套函数里的生成器（闭包）", list(make_f()) == [10, 11])
+check("generator inside nested function (closure)", list(make_f()) == [10, 11])
 
 class Acc:
     int n <- 0
@@ -326,7 +326,7 @@ class Acc:
 end
 
 acc <- Acc()
-check("生成器方法读写外层 self", list(acc.gen()) == [0, 1] and acc.n == 1)
+check("generator method reads/writes outer self", list(acc.gen()) == [0, 1] and acc.n == 1)
 
 def branch_gen(int n):
     int total <- 0
@@ -343,7 +343,7 @@ def branch_gen(int n):
     yield total
 end
 
-check("生成器里 while/if 局部变量跨挂起",
+check("local variables persist across suspension in generator while/if",
       list(branch_gen(5)) == [0, -1, 2, -3, 6, 6])
 
 finish()

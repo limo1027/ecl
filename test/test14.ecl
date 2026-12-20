@@ -45,7 +45,7 @@ try:
 except MyErr:
     hit <- true
 end
-check("raise 自定义实例 + except 类名", hit)
+check("raise custom instance + except class name", hit)
 
 # 2) except X as e 拿到真实例
 kind <- ""
@@ -58,8 +58,8 @@ except MyErr as e:
     msg <- e.message
     text <- str(e)
 end
-check("except as e 拿到字段", kind == "ValueError" and msg == "bad value")
-check("except as e 用类的 __str__", text == "ValueError: bad value")
+check("except as e gets fields", kind == "ValueError" and msg == "bad value")
+check("except as e uses class __str__", text == "ValueError: bad value")
 
 # 3) ECL 基类链匹配
 hit <- false
@@ -68,7 +68,7 @@ try:
 except MyErr:
     hit <- true
 end
-check("子类异常被基类 except 捕获", hit)
+check("subclass exception caught by base except", hit)
 
 hit <- false
 text <- ""
@@ -78,7 +78,7 @@ except MyErr2 as e:
     hit <- true
     text <- str(e)
 end
-check("子类异常被自己捕获", hit and text == "MyErr2: nested2")
+check("subclass exception caught by itself", hit and text == "MyErr2: nested2")
 
 # 4) 内建异常基类名匹配（class MyIOErr(ValueError)）
 hit <- false
@@ -89,7 +89,7 @@ except ValueError as e:
     hit <- true
     path <- e.path
 end
-check("内建异常基类名也能匹配", hit and path == "/tmp/x")
+check("builtin exception base name also matches", hit and path == "/tmp/x")
 
 # 5) except Exception 兜底
 hit <- false
@@ -98,7 +98,7 @@ try:
 except Exception:
     hit <- true
 end
-check("except Exception 兜底自定义异常", hit)
+check("except Exception catches custom exception", hit)
 
 # 6) 顺序：先匹配具体类型
 which <- ""
@@ -111,7 +111,7 @@ except MyErr:
 except Exception:
     which <- "exception"
 end
-check("except 按顺序匹配到具体类", which == "myerr")
+check("except matches the specific class in order", which == "myerr")
 
 # 7) 重抛（handler 里再 raise 别的类型）
 which <- ""
@@ -124,7 +124,7 @@ try:
 except ValueError as e:
     which <- e.exc_type + ":" + e.message
 end
-check("handler 里重抛新异常", which == "ValueError:converted")
+check("rethrow a new exception in handler", which == "ValueError:converted")
 
 # 8) finally 仍然执行
 fin <- false
@@ -135,7 +135,7 @@ except MyErr:
 finally:
     fin <- fin and true
 end
-check("try/except/finally 都执行", fin)
+check("try/except/finally all run", fin)
 
 # 9) 内建异常照旧
 caught <- false
@@ -146,8 +146,8 @@ except ValueError as e:
     caught <- true
     info <- str(e)
 end
-check("内建异常仍可捕获", caught)
-check("内建异常 str 带类型前缀", info == "ValueError: plain")
+check("builtin exception is still catchable", caught)
+check("builtin exception str includes type prefix", info == "ValueError: plain")
 
 # 10) 未匹配的异常继续向外抛（自定义 → 外层按基类接住）
 which <- ""
@@ -160,7 +160,7 @@ try:
 except MyIOErr:
     which <- "outer"
 end
-check("未匹配时继续外抛", which == "outer")
+check("unmatched exception propagates outward", which == "outer")
 
 
 class MyBad(Exception):
@@ -177,7 +177,7 @@ except MyBad as e:
     hit <- true
     code_ <- e.code
 end
-check("默认参数 + 自定义异常", hit and code_ == 42)
+check("default arguments + custom exception", hit and code_ == 42)
 
 # 无参构造的异常类也能 raise
 hit <- false
@@ -186,7 +186,7 @@ try:
 except MyBad as e:
     hit <- e.code == 0
 end
-check("raise 无参构造的实例", hit)
+check("raise instance constructed with no arguments", hit)
 
 
 class MyMsgErr(Exception):
@@ -203,6 +203,6 @@ except MyMsgErr as e:
     hit <- true
     text <- str(e)
 end
-check("基类 __init__（无 __str__ 时 str 用它）", hit and text == "plain text")
+check("base __init__ (used by str when no __str__)", hit and text == "plain text")
 
 finish()

@@ -10,18 +10,18 @@ x <- 10
 y <- 3.5
 s <- "hello"
 b <- True
-check("int 变量", x == 10)
-check("float 变量", y == 3.5)
-check("str 变量", s == "hello")
-check("bool 变量", b == True)
+check("int variable", x == 10)
+check("float variable", y == 3.5)
+check("str variable", s == "hello")
+check("bool variable", b == True)
 check("type()", type(x) == "int" and type(y) == "float" and type(s) == "str")
 check("not", not b == False)
 check("and", True and b == True)
 check("or", False or b == True)
 int a <- 7
 double d <- 2.5\d
-check("类型注解 int", a == 7)
-check("double 字面量", d == 2.5\d)
+check("int type annotation", a == 7)
+check("double literal", d == 2.5\d)
 
 # 常量
 const PI <- 3.14159
@@ -30,46 +30,46 @@ check("const", PI == 3.14159)
 # i64 溢出回绕
 i64 big <- 9223372036854775807
 big <- big + 1
-check("i64 溢出回绕", big == -9223372036854775808)
+check("i64 overflow wrap", big == -9223372036854775808)
 
 # ---------- 2. 运算符 ----------
-check("算术", 2 + 3 * 4 == 14)
-check("幂", 2 ** 10 == 1024)
-check("整除", 7 // 2 == 3)
-check("取模", 7 % 3 == 1)
-check("比较链", 1 < 2 and 2 <= 2 and 3 > 2 and 2 >= 2)
-check("位运算", (6 & 3) == 2 and (6 | 3) == 7 and (6 ^ 3) == 5)
-check("移位", (1 << 4) == 16 and (16 >> 2) == 4)
+check("arithmetic", 2 + 3 * 4 == 14)
+check("exponentiation", 2 ** 10 == 1024)
+check("integer division", 7 // 2 == 3)
+check("modulo", 7 % 3 == 1)
+check("comparison chain", 1 < 2 and 2 <= 2 and 3 > 2 and 2 >= 2)
+check("bitwise operations", (6 & 3) == 2 and (6 | 3) == 7 and (6 ^ 3) == 5)
+check("bit shifts", (1 << 4) == 16 and (16 >> 2) == 4)
 check("not/and/or", not False and (True or False))
 
 # 交换
 p <- 1
 q <- 2
 p <-> q
-check("交换 <->", p == 2 and q == 1)
+check("swap <->", p == 2 and q == 1)
 
 # 三目表达式
 z <- ("big" if x > 5 else "small")
-check("三目表达式", z == "big")
+check("ternary expression", z == "big")
 
 # ---------- 3. 字符串 ----------
 name <- "ECL"
-check("字符串拼接", "Hi, " + name == "Hi, ECL")
-check("字符串插值", "Hello ${name}!" == "Hello ECL!")
-check("str() 转换", str(123) == "123")
+check("string concatenation", "Hi, " + name == "Hi, ECL")
+check("string interpolation", "Hello ${name}!" == "Hello ECL!")
+check("str() conversion", str(123) == "123")
 check("len(str)", len("abc") == 3)
 
 # ---------- 4. list / dict / tuple ----------
 lst <- [1, 2, 3]
 lst.append(4)
 check("list append", len(lst) == 4 and lst[3] == 4)
-check("list 切片", slice(lst, 1, 3) == [2, 3])
-check("list 解包扩展", [0, *lst] == [0, 1, 2, 3, 4])
+check("list slicing", slice(lst, 1, 3) == [2, 3])
+check("list unpack spreading", [0, *lst] == [0, 1, 2, 3, 4])
 
 dc <- {"a": 1, "b": 2}
 dc["c"] <- 3
-check("dict 读写", dc["a"] == 1 and dc["c"] == 3)
-check("dict ** 解包", {**dc, "d": 4}["d"] == 4)
+check("dict read/write", dc["a"] == 1 and dc["c"] == 3)
+check("dict ** unpacking", {**dc, "d": 4}["d"] == 4)
 
 tp <- (1, 2, 3)
 check("tuple", type(tp) == "tuple" and tp[1] == 2)
@@ -85,7 +85,7 @@ total <- 0
 for i in 1..10+2:
     total <- total + i
 end
-check("for 带步长", total == 25)
+check("for with step", total == 25)
 
 n <- 0
 while n < 10:
@@ -115,20 +115,20 @@ jumped <- False
 goto skip
 jumped <- True
 label skip:
-check("goto 跳过赋值", jumped == False)
+check("goto skips assignment", jumped == False)
 
 # ---------- 6. 函数 ----------
 def add(a, b):
     return a + b
 end
-check("函数调用", add(2, 3) == 5)
+check("function call", add(2, 3) == 5)
 
 def greet(n, prefix = "Hello"):
     return prefix + ", " + n
 end
-check("默认参数", greet("Bob") == "Hello, Bob")
-check("覆盖默认参数", greet("Bob", "Hi") == "Hi, Bob")
-check("关键字参数", greet(prefix = "Yo", n = "Tom") == "Yo, Tom")
+check("default argument", greet("Bob") == "Hello, Bob")
+check("override default argument", greet("Bob", "Hi") == "Hi, Bob")
+check("keyword arguments", greet(prefix = "Yo", n = "Tom") == "Yo, Tom")
 
 def sum_all(*args):
     t <- 0
@@ -137,7 +137,7 @@ def sum_all(*args):
     end
     return t
 end
-check("*args 可变参数", sum_all(1, 2, 3, 4) == 10)
+check("*args varargs", sum_all(1, 2, 3, 4) == 10)
 
 def info(**kw):
     return kw["name"]
@@ -151,11 +151,11 @@ def fib(n):
     end
     return fib(n - 1) + fib(n - 2)
 end
-check("递归 fib", fib(10) == 55)
+check("recursive fib", fib(10) == 55)
 
 # 单行函数
 square(v) -> int <- v * v
-check("单行函数", square(6) == 36)
+check("one-line function", square(6) == 36)
 
 # 闭包 last
 def make_counter():
@@ -169,15 +169,15 @@ end
 c1 <- make_counter()
 c1()
 c1()
-check("闭包 last", c1() == 3)
+check("closure last", c1() == 3)
 
 # 解包赋值
 a1, *rest <- [1, 2, 3, 4]
-check("解包赋值", a1 == 1 and rest == [2, 3, 4])
+check("unpacking assignment", a1 == 1 and rest == [2, 3, 4])
 
 # 调用解包
 args_l <- [5, 6]
-check("* 解包调用", add(*args_l) == 11)
+check("* unpacking call", add(*args_l) == 11)
 
 # ---------- 7. 类与 OOP ----------
 class Animal:
@@ -206,12 +206,12 @@ class Dog(Animal):
     end
 end
 a <- Animal("Generic")
-check("实例属性", a.name == "Generic")
-check("类方法调用", a.speak() == "...")
+check("instance attribute", a.name == "Generic")
+check("class method call", a.speak() == "...")
 
 d <- Dog("Rex")
-check("继承的方法", d.describe() == "Rex is an animal")
-check("方法重写", d.speak() == "Woof")
+check("inherited method", d.describe() == "Rex is an animal")
+check("method override", d.speak() == "Woof")
 
 # 魔术方法
 class Vec:
@@ -233,7 +233,7 @@ class Vec:
 end
 v1 <- Vec(3)
 v2 <- Vec(4)
-check("运算符重载 __add__", (v1 + v2) == Vec(7))
+check("operator overloading __add__", (v1 + v2) == Vec(7))
 check("__str__", str(v1) == "Vec(3)")
 
 # ---------- 8. match ----------
@@ -247,7 +247,7 @@ match val:
     case _:
         match_result <- "other"
 end
-check("match 类型模式", match_result == "int")
+check("match type pattern", match_result == "int")
 
 match val:
     case 1, 2, 3:
@@ -257,7 +257,7 @@ match val:
     case _:
         match_result <- "?"
 end
-check("match 多值 + 守卫", match_result == "the answer")
+check("match multiple values + guard", match_result == "the answer")
 
 # ---------- 9. with ----------
 class Ctx:
@@ -277,7 +277,7 @@ log <- []
 with Ctx() as ctx:
     ctx.append("working")
 end
-check("with 上下文", ctx == ["working", "closed"])
+check("with context", ctx == ["working", "closed"])
 
 # ---------- 10. 异常 ----------
 caught <- False
@@ -287,7 +287,7 @@ except ValueError as e:
     caught <- True
     msg <- str(e)
 end
-check("try/except 捕获", caught == True)
+check("try/except catches", caught == True)
 
 finally_ran <- False
 try:
@@ -295,7 +295,7 @@ try:
 finally:
     finally_ran <- True
 end
-check("finally 执行", finally_ran == True)
+check("finally runs", finally_ran == True)
 
 # 内置异常
 div_ok <- False
@@ -304,19 +304,19 @@ try:
 except ZeroDivisionError:
     div_ok <- True
 end
-check("除零异常", div_ok == True)
+check("division by zero exception", div_ok == True)
 
 # ---------- 11. 内置函数 ----------
 check("abs/min/max", abs(-3) == 3 and min(1, 2) == 1 and max(1, 2) == 2)
 check("sum", sum([1, 2, 3]) == 6)
 check("pow", pow(2, 8) == 256)
 check("floor/ceil/round", floor(2.7) == 2 and ceil(2.1) == 3 and round(2.5) == 2)
-check("tuple()/list() 转换", tuple([1, 2]) == (1, 2))
+check("tuple()/list() conversion", tuple([1, 2]) == (1, 2))
 # 深拷贝
 orig <- [1, [2, 3]]
 copied <- clone(orig)
 copied[1][0] <- 99
-check("clone 深拷贝", orig[1][0] == 2 and copied[1][0] == 99)
+check("clone deep copy", orig[1][0] == 2 and copied[1][0] == 99)
 # ---------- 12. struct ----------
 struct POINT:
     i32 x
@@ -325,7 +325,7 @@ end
 pt <- POINT()
 pt.x <- 10
 pt.y <- 20
-check("struct 字段读写", pt.x == 10 and pt.y == 20)
+check("struct field read/write", pt.x == 10 and pt.y == 20)
 check("sizeof(P)", sizeof(POINT) == 8)
 
 # ---------- 13. 代码对象（解释器模式） ----------

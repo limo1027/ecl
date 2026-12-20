@@ -87,12 +87,12 @@ class asm_echo:
     end
 end
 
-check("rcx 能写回返回值", @@asm_ret() == 99)
-check("rdx 参数数组每项 16 字节", @@asm_arg1(111, 222) == 222)
-check("r8 = 实参个数", @@asm_argc(1, 2, 3) == 3)
-check("str 参数 tag = 2", @@asm_tag("hello") == 2)
+check("rcx can write back return value", @@asm_ret() == 99)
+check("each rdx argument array entry is 16 bytes", @@asm_arg1(111, 222) == 222)
+check("r8 = argument count", @@asm_argc(1, 2, 3) == 3)
+check("str argument tag = 2", @@asm_tag("hello") == 2)
 
 @@asm_echo("hello from asm")
-check("args[0] 的 UTF-8 指针可直接用", true)
+check("args[0] UTF-8 pointer can be used directly", true)
 
 finish()

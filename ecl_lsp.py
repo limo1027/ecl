@@ -7,108 +7,108 @@ import sys
 # ============ 词典（依据语法文档）============
 KEYWORD_DOC = {
     # 变量定义
-    "<-":    "赋值（ECL 用 <- 而不是 =）",
-    "<->":   "交换两个变量",
-    "define": "仅声明变量，赋值为 null。define const FALLTHROUGH 启用 match fallthrough。",
-    "ref":   "引用传递，底层共享内存。只能绑定变量。",
-    "const": "常量修饰，修改抛 ConstChangingError",
-    "public": "属性/DLL 导出可见性",
-    "private": "属性可见性",
+    "<-":    "Assignment (ECL uses <- instead of =)",
+    "<->":   "Swap two variables",
+    "define": "Declare a variable only, assigned null. define const FALLTHROUGH enables match fallthrough.",
+    "ref":   "Pass by reference, sharing the underlying memory. Can only bind variables.",
+    "const": "Constant modifier; modifying throws ConstChangingError",
+    "public": "Attribute/DLL export visibility",
+    "private": "Attribute visibility",
     # 控制流
-    "if":    "条件分支，需 end 结尾。",
-    "elif":  "多分支条件，属于 if 块，不占新块。",
-    "else":  "else 分支，属于 if/try 块，不占新块。",
-    "while": "循环，需 end 结尾。",
-    "for":   "遍历循环：for i in Iterable / for i in 1..10 / for 10:，需 end 结尾。",
-    "in":    "for 遍历用",
-    "match": "模式匹配，case 分支默认不 fallthrough，需 end 结尾。",
-    "case":  "match 的分支，属于 match 块，不占新块。支持字面量/类型/多值/_/守卫。",
-    "break": "跳出最近循环；在 match 内表示跳出 match。",
-    "continue": "进入下一轮循环（match 内不可用）。",
-    "goto":  "跳转到 label，不能跨函数。",
-    "label": "定义跳转标签。",
-    "is": "表示左值是否是右值的类型",
-    "and": "表示与操作",
-    "or": "表示或操作",
-    "not": "表示非操作",
+    "if":    "Conditional branch; requires a closing end.",
+    "elif":  "Additional condition branch; belongs to the if block and opens no new block.",
+    "else":  "else branch; belongs to the if/try block and opens no new block.",
+    "while": "Loop; requires a closing end.",
+    "for":   "Iteration loop: for i in Iterable / for i in 1..10 / for 10:; requires a closing end.",
+    "in":    "Used by for iteration",
+    "match": "Pattern matching; case branches do not fall through by default; requires a closing end.",
+    "case":  "match branch; belongs to the match block and opens no new block. Supports literals/types/multiple values/_/guards.",
+    "break": "Exit the innermost loop; inside match it exits the match.",
+    "continue": "Advance to the next loop iteration (not available inside match).",
+    "goto":  "Jump to a label; cannot cross functions.",
+    "label": "Define a jump label.",
+    "is": "Tests whether the left value has the type of the right value",
+    "and": "Logical AND operation",
+    "or": "Logical OR operation",
+    "not": "Logical NOT operation",
     # 函数
-    "def":   "定义函数。带 ':' 是函数体（需 end）；带 '->' 无 ':' 是 dll_import 声明；单行函数 f(x) -> int <- expr 自动 return。",
-    "return": "返回。无值/none 返回 none；return null 或 unknown 是错误。",
-    "yield": "生成器挂起并产出值：函数体含 yield 时调用返回 generator，需用 for/list() 迭代。",
-    "global": "访问全局变量：global.x",
-    "last":  "访问上层（闭包）变量：last.x",
-    "self":  "当前实例，隐式可用，不占参数位置。",
+    "def":   "Define a function. With ':' it is a function body (requires end); with '->' and no ':' it is a dll_import declaration; the single-line function f(x) -> int <- expr returns automatically.",
+    "return": "Return. With no value or none it returns none; return null or unknown is an error.",
+    "yield": "Suspends the generator and yields a value: a function body containing yield returns a generator when called and must be iterated with for/list().",
+    "global": "Access a global variable: global.x",
+    "last":  "Access an outer (closure) variable: last.x",
+    "self":  "The current instance, implicitly available and not occupying a parameter slot.",
     # 类
-    "class": "定义类：class a(b, c): 继承 b、c，需 end 结尾。self 隐式。",
-    "using": "成员引入：using obj 后可直接访问 obj 的成员，无需 end，作用到当前块结束。",
+    "class": "Define a class: class a(b, c): inherits from b and c; requires a closing end. self is implicit.",
+    "using": "Member import: after using obj you can access obj's members directly; no end required and it lasts until the end of the current block.",
     # 异常
-    "try":     "异常捕获块，需 end 结尾（try/except/else/finally 共用一个 end）。",
-    "except":  "捕获异常，可指定类型：except ZeroDivisionError:，属于 try 块。",
-    "finally": "无论是否异常都执行，属于 try 块。",
-    "as":      "with 中绑定名字：with expr as name",
-    "with":    "上下文管理，调用 __enter__/__leave__，需 end 结尾。",
-    "raise":   "抛出异常。",
+    "try":     "Exception handling block; requires a closing end (try/except/else/finally share one end).",
+    "except":  "Catch an exception; a type may be specified: except ZeroDivisionError:; belongs to the try block.",
+    "finally": "Always executes whether or not an exception occurs; belongs to the try block.",
+    "as":      "Bind a name in with: with expr as name",
+    "with":    "Context management; calls __enter__/__leave__; requires a closing end.",
+    "raise":   "Raise an exception.",
     # 导入
-    "import": "导入模块。成员以「模块名_成员名」扁平形式暴露，无点号访问。",
-    "from":   "从模块导入指定函数：from math import square",
-    "dll_import": '导入 DLL："user32.dll": 块内 def 声明函数签名（无函数体），需 end 结尾。',
-    "@@":     "外部语言执行：@@py_py(code) 脱糖为 py_py().__exec__(code)。需先 import 对应模块。",
+    "import": "Import a module. Members are exposed in a flat moduleName_memberName form; no dot access.",
+    "from":   "Import selected functions from a module: from math import square",
+    "dll_import": 'Import a DLL: "user32.dll": inside the block, def declares a function signature (without a body); requires a closing end.',
+    "@@":     "Execute another language: @@py_py(code) desugars to py_py().__exec__(code). The corresponding module must be imported first.",
     # 特殊值
-    "none":    "显式空值，唯一可作为右值/返回值的空值。",
-    "None":    "同 none",
-    "null":    "空指针/未初始化。不能作为右值或返回值。",
-    "unknown": "使用未定义变量得到的值，编译期警告。不能作为右值或返回值。",
-    "True":    "布尔真。",
-    "False":   "布尔假。",
-    "true":    "布尔真。",
-    "false":   "布尔假。",
+    "none":    "Explicit null value; the only null value usable as a right-hand value or return value.",
+    "None":    "Same as none",
+    "null":    "Null pointer/uninitialized. Cannot be used as a right-hand value or return value.",
+    "unknown": "The value obtained from an undefined variable, with a compile-time warning. Cannot be used as a right-hand value or return value.",
+    "True":    "Boolean true.",
+    "False":   "Boolean false.",
+    "true":    "Boolean true.",
+    "false":   "Boolean false.",
 }
 TYPES = {
-    "int":    "任意精度整数",
-    "i64":    "64 位整数（固定宽度，溢出回绕）",
-    "i32":    "32 位整数（Win32 结构体用）",
-    "float":  "64 位双精度浮点数（默认）",
-    "double": "128 位高精度浮点数",
+    "int":    "Arbitrary-precision integer",
+    "i64":    "64-bit integer (fixed width, wraps on overflow)",
+    "i32":    "32-bit integer (for Win32 structs)",
+    "float":  "64-bit double-precision float (default)",
+    "double": "128-bit high-precision float",
     "bool":   "True/False",
-    "list":   "动态数组，支持 list[int] 或 list[5] int",
-    "dict":   "有序哈希字典",
-    "tuple":  "不可变序列",
-    "code":   "代码字符串，可用 run() 运行",
-    "str":    "字符串，长度任意",
-    "cstr":   "C 风格字符串（char*，dll_import 用）",
-    "ptr":    "裸指针（void*，dll_import 用）",
-    "wstr":   "宽字符串字面量 w\"...\" 的类型",
-    "buffer": "裸字节缓冲区，new_buffer(n) 创建，支持下标读写",
-    "generator": "生成器实例：__iter__ 返回自己，__next__ 逐个产出，耗尽抛 StopIteration",
-    "none":   "显式空值",
-    "null":   "空指针（不能作为右值）",
-    "unknown": "未定义值（不能作为右值）",
-    "any":    "任意类型",
-    "struct": "结构体（仅 dll_import 签名用）",
-    "public": "修饰符：公开",
-    "private": "修饰符：私有",
-    "const":  "修饰符：常量",
+    "list":   "Dynamic array; supports list[int] or list[5] int",
+    "dict":   "Ordered hash dictionary",
+    "tuple":  "Immutable sequence",
+    "code":   "Code string, runnable with run()",
+    "str":    "String of arbitrary length",
+    "cstr":   "C-style string (char*, for dll_import)",
+    "ptr":    "Raw pointer (void*, for dll_import)",
+    "wstr":   "The type of the wide string literal w\"...\"",
+    "buffer": "Raw byte buffer created by new_buffer(n); supports indexed reads and writes",
+    "generator": "Generator instance: __iter__ returns itself, __next__ yields one value at a time, exhaustion raises StopIteration",
+    "none":   "Explicit null value",
+    "null":   "Null pointer (cannot be used as a right-hand value)",
+    "unknown": "Undefined value (cannot be used as a right-hand value)",
+    "any":    "Any type",
+    "struct": "Struct (only for dll_import signatures)",
+    "public": "Modifier: public",
+    "private": "Modifier: private",
+    "const":  "Modifier: constant",
 }
 BUILTIN_FUNCS = {
-    "print": "print(*args) -> none 打印参数，空格分隔，换行",
-    "write": "write(*args) -> none 打印参数，不换行",
-    "input": 'input(str prompt = "") -> str 读一行',
-    "eprint": "eprint(*args) -> none 输出到 stderr",
-    "int":   "int(any) -> int 转整数",
-    "float": "float(any) -> float 转 64 位浮点",
-    "double": "double(any) -> double 转 128 位浮点",
-    "str":   "str(any) -> str 转字符串",
-    "bool":  "bool(any) -> bool 真值转换",
-    "bi":    "bi(any) -> bi 转 BigInt",
-    "type":  'type(any) -> str 返回类型名',
-    "code":  "code(str) -> code 字符串转代码对象",
-    "len":   "len(any) -> int 长度（str/list/dict/tuple）",
+    "print": "print(*args) -> none — Print arguments separated by spaces, followed by a newline",
+    "write": "write(*args) -> none — Print arguments without a newline",
+    "input": 'input(str prompt = "") -> str — Read one line',
+    "eprint": "eprint(*args) -> none — Output to stderr",
+    "int":   "int(any) -> int — Convert to integer",
+    "float": "float(any) -> float — Convert to a 64-bit float",
+    "double": "double(any) -> double — Convert to a 128-bit float",
+    "str":   "str(any) -> str — Convert to string",
+    "bool":  "bool(any) -> bool — Convert to truth value",
+    "bi":    "bi(any) -> bi — Convert to BigInt",
+    "type":  'type(any) -> str — Return the type name',
+    "code":  "code(str) -> code — Convert a string to a code object",
+    "len":   "len(any) -> int — Length (str/list/dict/tuple)",
     "range": "range(int stop) / range(int start, int stop, int step = 1) -> list",
     "list":  "list(any) -> list",
     "tuple": "tuple(any) -> tuple",
     "dict":  "dict(any) -> dict",
     "slice": "slice(list, int start, int end) -> list",
-    "abs":   "abs(number) -> 同类型",
+    "abs":   "abs(number) -> same type",
     "max":   "max(*args) -> any",
     "min":   "min(*args) -> any",
     "sum":   "sum(list) -> int/float",
@@ -118,28 +118,28 @@ BUILTIN_FUNCS = {
     "ceil":  "ceil(x) -> int",
     "round": "round(x, int digits = 0) -> float/double",
     "random": "random() -> float / random(int n) -> int",
-    "free":  "free(any) -> null 递归释放对象图并置 null",
-    "clone": "clone(any) -> any 深拷贝",
-    "id":    "id(any) -> int 对象身份",
-    "hash":  "hash(any) -> int 哈希值",
-    "exit":  "exit(int code = 0) -> never 退出程序",
-    "new_buffer": "new_buffer(int n) -> buffer 新建 n 字节缓冲区",
-    "sizeof": "sizeof(any) -> int 缓冲区/结构体的字节大小",
-    "str_from_ptr": "str_from_ptr(int addr, int len = -1) -> str 从裸地址按 UTF-8 读字节构造 str",
-    "Exception": "Exception(str msg = \"\") 基础异常",
-    "ValueError": "值错误异常",
-    "TypeError": "类型错误异常",
-    "IndexError": "索引越界异常",
-    "KeyError": "键不存在异常",
-    "ZeroDivisionError": "除零异常",
-    "RuntimeError": "运行时异常",
-    "NameError": "名字未定义异常",
-    "AttributeError": "属性不存在异常",
-    "ConstChangingError": "修改常量异常",
-    "SyntaxError": "语法错误异常",
-    "DllNotFoundError": "DLL 加载失败异常",
-    "OSError": "系统/IO 错误异常",
-    "StopIteration": "迭代结束信号：for 会捕获它跳出循环",
+    "free":  "free(any) -> null — Recursively free the object graph and set it to null",
+    "clone": "clone(any) -> any — Deep copy",
+    "id":    "id(any) -> int — Object identity",
+    "hash":  "hash(any) -> int — Hash value",
+    "exit":  "exit(int code = 0) -> never — Exit the program",
+    "new_buffer": "new_buffer(int n) -> buffer — Create a new n-byte buffer",
+    "sizeof": "sizeof(any) -> int — Byte size of a buffer/struct",
+    "str_from_ptr": "str_from_ptr(int addr, int len = -1) -> str — Build a str from raw bytes read at a raw address as UTF-8",
+    "Exception": "Exception(str msg = \"\") — Base exception",
+    "ValueError": "Value error exception",
+    "TypeError": "Type error exception",
+    "IndexError": "Index out of range exception",
+    "KeyError": "Missing key exception",
+    "ZeroDivisionError": "Division by zero exception",
+    "RuntimeError": "Runtime exception",
+    "NameError": "Undefined name exception",
+    "AttributeError": "Missing attribute exception",
+    "ConstChangingError": "Constant modification exception",
+    "SyntaxError": "Syntax error exception",
+    "DllNotFoundError": "DLL load failure exception",
+    "OSError": "System/IO error exception",
+    "StopIteration": "Iteration finished signal: for catches it to exit the loop",
 }
 COMPLETION_KEYWORDS = list(KEYWORD_DOC.keys())
 COMPLETION_TYPES = list(TYPES.keys())
@@ -218,7 +218,7 @@ def parse_defs(text):
             if doc:
                 doc = "\n".join(doc)
             else:
-                doc = "（本文件定义的函数）"
+                doc = "(Function defined in this file)"
             defs[name] = {"line": i, "col": line.index(name, line.index("def")),
                           "detail": sig, "doc": doc}
     return defs
@@ -251,7 +251,7 @@ def check_blocks(text):
             if not stack:
                 diags.append({
                     "range": _rng(i, raw.index("end"), i, raw.index("end") + 3),
-                    "message": "多余的 end（没有可配对的开块语句）",
+                    "message": "Extra end (no matching block opener)",
                     "severity": 4,
                 })
             else:
@@ -259,7 +259,7 @@ def check_blocks(text):
     for kind, line, col in stack:
         diags.append({
             "range": _rng(line, col, line, col + len(kind)),
-            "message": f"'{kind}' 块没有对应的 end",
+            "message": f"'{kind}' block has no matching end",
             "severity": 1,
         })
     return diags
@@ -275,7 +275,7 @@ def check_unknown_returns(text):
             word = m.group(1)
             diags.append({
                 "range": _rng(i, raw.index(word), i, raw.index(word) + len(word)),
-                "message": f"return {word} 是错误（{word} 不能作为返回值）",
+                "message": f"return {word} is an error ({word} cannot be used as a return value)",
                 "severity": 1,
             })
     return diags
@@ -301,7 +301,7 @@ def check_goto_label(text):
         if m and m.group(1) not in labels:
             diags.append({
                 "range": _rng(i, 5, i, 5 + len(m.group(1))),
-                "message": f"goto 的标签 '{m.group(1)}' 不存在",
+                "message": f"goto label '{m.group(1)}' does not exist",
                 "severity": 2,
             })
     return diags
@@ -354,7 +354,7 @@ def make_hover(name):
     if name in KEYWORD_DOC:
         return f"**{name}** — {KEYWORD_DOC[name]}"
     if name in TYPES:
-        return f"**{name}** — 类型：{TYPES[name]}"
+        return f"**{name}** — Type: {TYPES[name]}"
     if name in BUILTIN_FUNCS:
         return f"```ecl\n{BUILTIN_FUNCS[name]}\n```"
     return None
@@ -402,9 +402,9 @@ def handle(msg):
                 continue
             items.append({"label": kw, "kind": 14, "detail": doc})
         for t, desc in TYPES.items():
-            items.append({"label": t, "kind": 7, "detail": f"类型：{desc}"})
+            items.append({"label": t, "kind": 7, "detail": f"Type: {desc}"})
         for f, doc in BUILTIN_FUNCS.items():
-            sig = doc.split(" 打印")[0].split(" 转")[0].split(" 读")[0]
+            sig = doc.split(" — ")[0]
             items.append(
                 {"label": f, "kind": 3, "detail": sig, "documentation": doc})
         for uri, defs in definitions.items():

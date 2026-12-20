@@ -14,5 +14,5 @@ end
 
 print(max2("a", "b"))
 
-check("永远不会执行", false)
+check("never executed", false)
 finish()

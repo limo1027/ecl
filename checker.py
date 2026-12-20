@@ -557,10 +557,10 @@ class Checker:
                          is_const=True, node=stmt)
             return
 
-        # ref 已废弃：语言层不再提供别名，改用深拷贝 / buffer
+        # ref 已移除：语言层不再提供别名，改用深拷贝 / buffer
         if stmt.is_ref:
             raise CheckError(
-                "ref 已废弃（ECL 0.1.0 新内存模型）；请直接赋值或使用 buffer",
+                "ref 已移除（ECL 0.1.0 新内存模型）；请直接赋值或使用 buffer",
                 line=stmt.line, col=stmt.col)
 
         # x <- null / x <- unknown 是错误

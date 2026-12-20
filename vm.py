@@ -1,7 +1,8 @@
 from errors import EclException, LexerError, ReturnSignal, YieldSignal
 from class_and_vars import (NULL, UNKNOWN, Cell, EclInstance, Program,
                             EclFunction, EclClass, EclOverload, BaseProxy,
-                            ScopeView, I64, EclStruct)
+                            ScopeView, I64, EclStruct,
+                            clone_value, destroy_value)
 
 
 class GlobalView:
@@ -294,28 +295,38 @@ class VM:
         elif kind == 'free':
             _, dest, args = op
             if args:
+                destroy_value(self.temps[args[0]])
                 self.temps[args[0]] = NULL
             self.temps[dest] = NULL
+        elif kind == 'release':
+            # 编译器确认临时值不再被引用：释放它（新鲜操作数清理）。
+            _, src = op
+            destroy_value(self.temps[src])
+            self.temps[src] = NULL
         elif kind == 'free_var':
             _, dest, name = op
+            destroy_value(self.get_var(name))
             self.set_var(name, NULL)
+            self.temps[dest] = NULL
+        elif kind == 'free_item':
+            _, dest, container, idx = op
+            self._free_item(self.temps[container], self.temps[idx])
+            self.temps[dest] = NULL
+        elif kind == 'free_attr':
+            _, dest, obj, name = op
+            self._free_attr(self.temps[obj], name)
             self.temps[dest] = NULL
         elif kind == 'var':
             _, dest, name = op
             self.temps[dest] = self.get_var(name)
-        elif kind in ('store', 'store_share'):
+        elif kind == 'store':
+            # `<-` 值语义：深拷贝
             _, name, src = op
-            value = self.temps[src]
-            if isinstance(value, EclStruct) and kind == 'store':
-                value = value.clone()
-            self.set_var(name, value)
-        elif kind == 'ref':
-            _, name, src_name = op
-            cell, _ = self._scope_cell(src_name)
-            if cell is None:
-                self.interpreter.error(
-                    f"ref 目标变量未定义: '{src_name}'", None, 'NameError')
-            self.scope[name] = cell
+            self.set_var(name, clone_value(self.temps[src]))
+        elif kind in ('store_move', 'store_share'):
+            # move：新鲜临时值移交所有权；share：内部绑定引用（with/生成器）
+            _, name, src = op
+            self.set_var(name, self.temps[src])
         elif kind == 'assign':
             _, dest, src = op
             self.temps[dest] = self.temps[src]
@@ -497,9 +508,12 @@ class VM:
             if dest:
                 self.temps[dest] = None
             raise YieldSignal(value)
-        elif kind == 'list_append':
+        elif kind in ('list_append', 'list_append_move'):
             _, dest, src = op
-            self.temps[dest].append(self.temps[src])
+            val = self.temps[src]
+            if kind == 'list_append':
+                val = clone_value(val)
+            self.temps[dest].append(val)
         elif kind == 'list_extend':
             _, dest, src = op
             src_val = self.temps[src]
@@ -507,13 +521,17 @@ class VM:
                 self.interpreter.error(
                     f"* 解包要求 list/tuple，得到 {type(src_val).__name__}",
                     None, 'TypeError')
-            self.temps[dest].extend(src_val)
+            self.temps[dest].extend(clone_value(x) for x in src_val)
         elif kind == 'new_dict':
             _, dest = op
             self.temps[dest] = {}
-        elif kind == 'dict_set':
+        elif kind in ('dict_set', 'dict_set_move'):
             _, dest, key_src, val_src = op
-            self.temps[dest][self.temps[key_src]] = self.temps[val_src]
+            key = clone_value(self.temps[key_src])
+            val = self.temps[val_src]
+            if kind == 'dict_set':
+                val = clone_value(val)
+            self.temps[dest][key] = val
         elif kind == 'dict_update':
             _, dest, src = op
             src_val = self.temps[src]
@@ -526,7 +544,8 @@ class VM:
                     self.interpreter.error(
                         f"** 解包的键必须是 str，得到 {type(k).__name__}",
                         None, 'TypeError')
-            self.temps[dest].update(src_val)
+            self.temps[dest].update({clone_value(k): clone_value(v)
+                                     for k, v in src_val.items()})
         elif kind == 'dict_update_strict':
             _, dest, src = op
             src_val = self.temps[src]
@@ -542,7 +561,8 @@ class VM:
                 if k in self.temps[dest]:
                     self.interpreter.error(
                         f"关键字参数重复: '{k}'", None, 'TypeError')
-            self.temps[dest].update(src_val)
+            self.temps[dest].update({clone_value(k): clone_value(v)
+                                     for k, v in src_val.items()})
         elif kind == 'to_tuple':
             _, dest, src = op
             self.temps[dest] = tuple(self.temps[src])
@@ -577,10 +597,13 @@ class VM:
             except TypeError:
                 self.interpreter.error(
                     "对象不支持下标访问", None, 'TypeError')
-        elif kind == 'set_item':
+        elif kind in ('set_item', 'set_item_move'):
             _, obj, idx, src = op
+            val = self.temps[src]
+            if kind == 'set_item':
+                val = clone_value(val)
             try:
-                self.temps[obj][self.temps[idx]] = self.temps[src]
+                self.temps[obj][self.temps[idx]] = val
             except (IndexError, KeyError) as e:
                 self.interpreter.error(str(e), None, type(e).__name__)
             except TypeError:
@@ -598,9 +621,13 @@ class VM:
             result = self.interpreter.get_attr_opt(self.temps[obj], name)
             self.temps[dest] = result
             self.temps[found] = result is not NULL
-        elif kind == 'set_attr':
+        elif kind in ('set_attr', 'set_attr_move', 'set_attr_share'):
             _, obj, name, src = op
-            self.interpreter.set_attr(self.temps[obj], name, self.temps[src])
+            val = self.temps[src]
+            if kind == 'set_attr':
+                self.interpreter.set_attr(self.temps[obj], name, val)
+            else:
+                self.interpreter.set_attr_share(self.temps[obj], name, val)
         # ---------- 函数 / 类 ----------
         elif kind == 'func':
             _, name, sub_code, params, varargs, kwargs_name, ret_type, \
@@ -768,7 +795,7 @@ class VM:
                     f"赋值解包元素数量不匹配: 需要 {len(targets)} 个，"
                     f"得到 {len(seq)} 个", None, 'ValueError')
             for (name, _), v in zip(targets, seq):
-                self.set_var(name, v)
+                self.set_var(name, clone_value(v))
             return
         pre = targets[:star_idx]
         post = targets[star_idx + 1:]
@@ -777,11 +804,48 @@ class VM:
                 f"赋值解包元素不足: 至少需要 {len(pre) + len(post)} 个，"
                 f"得到 {len(seq)} 个", None, 'ValueError')
         for (name, _), v in zip(pre, seq):
-            self.set_var(name, v)
+            self.set_var(name, clone_value(v))
         star_name = targets[star_idx][0]
-        self.set_var(star_name, seq[len(pre):len(seq) - len(post)])
+        self.set_var(star_name,
+                     clone_value(seq[len(pre):len(seq) - len(post)]))
         for (name, _), v in zip(post, seq[len(seq) - len(post):]):
-            self.set_var(name, v)
+            self.set_var(name, clone_value(v))
+
+    def _free_item(self, container, idx):
+        """free(container[idx])：释放元素并置 null。"""
+        if container is NULL or container is None:
+            return
+        try:
+            if isinstance(container, list):
+                i = int(idx)
+                if i < 0:
+                    i += len(container)
+                if 0 <= i < len(container):
+                    destroy_value(container[i])
+                    container[i] = NULL
+            elif isinstance(container, dict):
+                if idx in container:
+                    destroy_value(container[idx])
+                    container[idx] = NULL
+        except (TypeError, ValueError):
+            pass
+
+    def _free_attr(self, obj, name):
+        if obj is NULL or obj is None:
+            return
+        if isinstance(obj, EclInstance):
+            if name in obj.attrs:
+                destroy_value(obj.attrs[name])
+                obj.attrs[name] = NULL
+        elif isinstance(obj, EclStruct):
+            if name in obj.values:
+                destroy_value(obj.values[name])
+                obj.values[name] = NULL
+                obj._obj = None
+        elif isinstance(obj, dict):
+            if name in obj:
+                destroy_value(obj[name])
+                obj[name] = NULL
 
     # ==========================================================
     # ---------- int 特化函数（与 asm.py gen_int_op 语义对齐） ----------

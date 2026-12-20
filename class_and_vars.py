@@ -1171,3 +1171,73 @@ class EclClass:
 NULL = NullValue()
 UNKNOWN = UnknownValue()
 _NO_MAGIC = object()
+
+
+# ============================================================
+# 值语义：深拷贝与物理释放（与 runtime.c 的 value_clone/value_destroy 对齐）
+# ============================================================
+
+def clone_value(v):
+    """`<-` 语义：深拷贝。函数/类/迭代器等不可变身份对象按引用共享。"""
+    if isinstance(v, EclBuffer):
+        out = EclBuffer.__new__(EclBuffer)
+        out.size = v.size
+        if v._buf is None:
+            out._buf = None
+            out._addr = 0
+        else:
+            out._buf = ctypes.create_string_buffer(v.size)
+            out._addr = ctypes.addressof(out._buf)
+            ctypes.memmove(out._addr, v._addr, v.size)
+        return out
+    if isinstance(v, EclStruct):
+        return v.clone()
+    if isinstance(v, EclInstance):
+        out = EclInstance(v.cls)
+        for k, val in v.attrs.items():
+            out.attrs[k] = clone_value(val)
+        return out
+    if isinstance(v, list):
+        return [clone_value(x) for x in v]
+    if isinstance(v, tuple):
+        return tuple(clone_value(x) for x in v)
+    if isinstance(v, dict):
+        return {clone_value(k): clone_value(val) for k, val in v.items()}
+    # int/float/str/bool/Decimal/None/函数/类/迭代器：共享或不可变
+    return v
+
+
+def destroy_value(v, _seen=None):
+    """free 语义：递归释放对象图持有内存（Python 侧对象由 GC 兜底）。"""
+    if _seen is None:
+        _seen = set()
+    if v is NULL or v is None:
+        return
+    oid = id(v)
+    if oid in _seen:
+        return
+    if isinstance(v, (EclBuffer, EclStruct, EclInstance, list, tuple, dict)):
+        _seen.add(oid)
+    if isinstance(v, EclBuffer):
+        v.free()
+    elif isinstance(v, EclStruct):
+        for val in list(v.values.values()):
+            destroy_value(val, _seen)
+        v.values.clear()
+        v._obj = None
+    elif isinstance(v, EclInstance):
+        for val in list(v.attrs.values()):
+            destroy_value(val, _seen)
+        v.attrs.clear()
+    elif isinstance(v, list):
+        for val in list(v):
+            destroy_value(val, _seen)
+        v.clear()
+    elif isinstance(v, tuple):
+        for val in v:
+            destroy_value(val, _seen)
+    elif isinstance(v, dict):
+        for key, val in list(v.items()):
+            destroy_value(key, _seen)
+            destroy_value(val, _seen)
+        v.clear()

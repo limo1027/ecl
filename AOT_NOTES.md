@@ -104,7 +104,7 @@ token 对比。
 
 - **局部变量**：函数体里被赋值的名字（除参数外）也是局部变量，和解释器一致
   （VM 的 `set_var`：赋值优先写当前作用域、不隐式改全局）。`asm.py` 在
-  `_gen_value_function` 里预先扫描 `store`/`store_share`/`free_var`，给这些
+  `_gen_value_function` 里预先扫描 `store`/`store_move`/`store_share`/`free_var`，给这些
   名字分配栈槽，并在进入函数时把同名全局槽的当前值拷进来（等价于「没赋值时
   读全局」）。想改全局就得显式写 `global.x <-`。
 - **默认参数**：`compiler._clean_params` 里，默认值能折叠成常量就存常量
@@ -261,11 +261,18 @@ token 对比。
 6. **原生异常规则**：`return` 位于 try 体内时 `finally` 不会执行（解释器和 AOT
    行为一致，但和文档“finally 无论是否报错都执行”仍有差距）。
 7. **内存模型（ECL 0.1.0）**：
-   - `a <- b` 是深拷贝（嵌套 list/dict/struct/instance 一起复制）。
-   - `ref` 已废弃，检查器直接报错。
+   - `a <- b` 是深拷贝（嵌套 list/dict/struct/instance/str/buffer 一起复制）；
+     list/dict/instance/struct 的元素/属性插入容器时同样深拷贝，每个变量/容器
+     独占一份数据。
+   - `ref` 已移除（`VAL_REF`/`EclRef`/`runtime_make_ref*` 都删除），检查器直接报错。
    - `new_buffer(n)` 创建裸字节缓冲区，`buf[i]` 读写单字节，`&buf` 取地址。
-   - `free(x)` 物理释放该槽位指向的堆内存并置 `null`。
-   - 无 GC、无引用计数；进程退出时 `runtime_shutdown()` 统一释放。
+   - `free(x)` 物理释放 `x` 持有的堆内存并把变量槽置 `null`：list/tuple/dict/
+     instance 递归释放元素/键/属性值；`str`/`wstr`/`buffer`/`struct`/`bigint`
+     释放各自数据和头；标量是 no-op。对已 `null` 的变量再 `free` 是 no-op。
+   - `free(a)` 只释放 `a` 的副本，`b <- a` 得到的 `b` 不受影响（不会 double-free）。
+   - 无 GC、无引用计数、无 CoW；生命周期由程序员显式 `free` 或进程退出时
+     `runtime_shutdown()` 统一释放。追踪表只是分配记录：`no_crt_free` 对未追踪
+     指针也一律 `VirtualFree`（非法/已释放地址由系统返回 FALSE 不崩）。
 8. **struct 真类型**：
    - `struct P: ... end` + `P()` 构造，字段 `.x` 读写，`sizeof(P)` 编译期常量；
    - 字段按 C 对齐布局，`&p` 得到连续内存地址，可直接传给 `P*` 的 dll_import；

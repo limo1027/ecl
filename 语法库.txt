@@ -14,8 +14,8 @@
 - int x <- double b <- 9 (链式声明, 自动类型转换)
 - a <-> b                (交换变量 a 和 b)
 - define any x           (仅声明，赋值为 null)
-- ref a <- b             (已废弃: ECL 0.1.0 新内存模型起，静态检查报错
-                          「ref 已废弃」；请直接用 a <- b 做值赋值)
+- ref a <- b             (已移除: ECL 0.1.0 新内存模型起，静态检查报错
+                          「ref 已移除」；请直接用 a <- b 做深拷贝)
 - const MAX <- 999       (常量声明, 修改会抛出 ConstChangingError)
 
 ================================================================
@@ -834,8 +834,10 @@ end
   str_from_ptr(int addr, int len = -1) -> str
                               从裸地址按 UTF-8 读字节构造 str；
                               len < 0（省略）读到 NUL，len >= 0 读恰好 len 字节
-  free(any) -> null           释放，值置 null
-  clone(any) -> any           深拷贝 (可选)
+  free(any) -> null           物理释放整个对象图（list/dict/instance 递归释放
+                              元素/属性），并把变量槽置为 null；
+                              对 null 再 free 是 no-op
+  clone(any) -> any           深拷贝 (可选；`a <- b` 本身就是深拷贝)
 
 7. 异常
   Exception(str msg = "")
@@ -1011,7 +1013,7 @@ python main.py compile test.ecl --target dll    # 生成 .dll
    - break / continue 只能在循环体内（match 内的 break 除外，见第十一节）。
    - goto / label 不能跨函数。
    - public / private 仅在 class 内或 DLL 导出时有效。
-   - ref 已废弃（ECL 0.1.0 新内存模型）；请直接用 a <- b 做值赋值。
+   - ref 已移除（ECL 0.1.0 新内存模型）；请直接用 a <- b 做深拷贝。
    - using 不能跨函数，块结束失效。
 7. self 是隐式的:
    - 方法定义里不写 self，self 不占参数位置。
@@ -1081,3 +1083,12 @@ python main.py compile test.ecl --target dll    # 生成 .dll
     - e/d/x 单独出现是标识符（2e10 → 2 * e10，2d → 2 * d）。
     - 旧写法 0xFF / 0b101 / 0o111 / 2e10 / 3.14d 不再有效或语义变更。
     - 字符串里的 \ 仍是转义字符（\n \t \\ \" 等），和数字上下文分开。
+
+19. 内存模型 / free / 深拷贝:
+    - `a <- b` 是深拷贝：变量独占一份数据，之后修改 `b` 不影响 `a`。
+    - 容器元素/实例属性在插入时同样深拷贝；没有 CoW，没有引用计数，没有自动 GC。
+    - `free(x)` 物理释放 `x` 持有的内存并把 `x` 置为 `null`；
+      对 list/dict/instance 递归释放整个对象图（元素、键、属性值）。
+    - `free(a)` 只释放 `a` 的副本，不影响通过 `b <- a` 拷贝出来的 `b`；
+      对已经为 `null` 的变量再 `free` 是 no-op。
+    - 生命周期由程序员显式 `free` 管理，或由进程退出统一回收。

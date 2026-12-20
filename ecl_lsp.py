@@ -118,7 +118,7 @@ BUILTIN_FUNCS = {
     "ceil":  "ceil(x) -> int",
     "round": "round(x, int digits = 0) -> float/double",
     "random": "random() -> float / random(int n) -> int",
-    "free":  "free(any) -> null 释放",
+    "free":  "free(any) -> null 递归释放对象图并置 null",
     "clone": "clone(any) -> any 深拷贝",
     "id":    "id(any) -> int 对象身份",
     "hash":  "hash(any) -> int 哈希值",

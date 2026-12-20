@@ -1,4 +1,6 @@
-// runtime.c — ECL 运行时库（无 CRT，支持 BigInt，COW 值语义）
+// runtime.c — ECL 运行时库（无 CRT，支持 BigInt）
+// 值语义：a <- b 深拷贝（每个变量独占一份数据）；无 CoW / 无引用计数 / 无 GC。
+// 生命周期由程序员显式 free 或进程退出回收。
 // 编译: clang-cl /c /Od /GS- /Gy /nologo /Zl /utf-8 -fno-builtin runtime.c
 
 #include "ecl_stdint.h"
@@ -63,19 +65,22 @@ static void* no_crt_alloc(size_t size) {
 }
 static void no_crt_free(void* p) {
     if (!p) return;
+    // 追踪表只是优化：记录命中就移除；未追踪的指针也照样 VirtualFree。
+    // VirtualFree 对非法/已释放地址返回 FALSE，不崩溃。
     for (int i = 0; i < g_alloc_count; i++) {
         if (g_allocs[i] == p) {
             g_allocs[i] = g_allocs[--g_alloc_count];
-            VirtualFree(p, 0, MEM_RELEASE);
-            return;
+            break;
         }
     }
+    VirtualFree(p, 0, MEM_RELEASE);
 }
 static void* no_crt_realloc(void* ptr, size_t old_size, size_t new_size) {
     void* new_ptr = no_crt_alloc(new_size);
     if (ptr && old_size > 0) {
         memcpy(new_ptr, ptr, old_size < new_size ? old_size : new_size);
     }
+    if (ptr) no_crt_free(ptr);
     return new_ptr;
 }
 
@@ -457,13 +462,12 @@ static char* my_dtoa(double f) {
 }
 
 // ============================================================
-// BigInt（带 shared）
+// BigInt（值语义，无共享计数）
 // ============================================================
 #define LIMB_BITS 32
 #define LIMB_MASK 0xFFFFFFFFu
 
 typedef struct {
-    int64_t shared;          // ★ COW 共享计数
     int sign;
     uint32_t *limbs;
     size_t len;
@@ -471,7 +475,6 @@ typedef struct {
 } EclBigInt;
 
 static void bi_init(EclBigInt *a) {
-    a->shared = 1;
     a->sign = 0; a->limbs = NULL; a->len = 0; a->cap = 0;
 }
 static void bi_reserve(EclBigInt *a, size_t need) {
@@ -656,7 +659,6 @@ typedef enum {
     VAL_I64      = 20,
     VAL_DOUBLE   = 21,
     VAL_I32      = 22,
-    VAL_REF      = 23,
     VAL_BUFFER   = 24,
     VAL_STRUCT   = 25,
     VAL_WSTR     = 26,
@@ -678,7 +680,6 @@ typedef struct {
     };
 } Value;
 
-typedef struct EclRef { Value* target; } EclRef;
 typedef struct EclBuffer { unsigned char* data; int64_t size; } EclBuffer;
 
 typedef struct EclStruct {
@@ -799,10 +800,8 @@ Value* get_var_slot(const char* name) {
 
 
 
+// ref 已移除：值语义下没有别名槽，deref 退化为恒等。
 static Value* deref_ptr(Value* p) {
-    for (int guard = 0; p && p->tag == VAL_REF && guard < 100000; guard++) {
-        p = ((EclRef*)p->ptr)->target;
-    }
     return p;
 }
 
@@ -810,23 +809,12 @@ Value* get_var(const char* name) {
     return deref_ptr(get_var_slot(name));
 }
 
-void runtime_make_ref_slot(Value* alias_slot, Value* target_slot) {
-    EclRef* r = (EclRef*)no_crt_alloc(sizeof(EclRef));
-    r->target = target_slot;
-    alias_slot->tag = VAL_REF;
-    alias_slot->ptr = r;
-}
-
-void runtime_make_ref(const char* alias, const char* src) {
-    runtime_make_ref_slot(get_var_slot(alias), get_var_slot(src));
-}
-
 Value* runtime_deref(Value* slot) {
     return deref_ptr(slot);
 }
 
 // ============================================================
-// 类 / 容器（带 shared）
+// 类 / 容器
 // ============================================================
 
 
@@ -855,16 +843,16 @@ typedef struct EclMethod {
 
 typedef struct EclClass { char* name; EclMethod* methods; struct EclClass** bases; int base_count; char* exc_bases[8]; int exc_base_count; } EclClass;
 typedef struct EclAttr { char* name; Value value; struct EclAttr* next; } EclAttr;
-typedef struct EclInstance { int64_t shared; EclClass* cls; EclAttr* attrs; } EclInstance;
+typedef struct EclInstance { EclClass* cls; EclAttr* attrs; } EclInstance;
 typedef struct EclBoundMethod { EclInstance* self; EclMethod* m; void* builtin; Value self_val; } EclBoundMethod;
 typedef struct EclExc { char* type; char* msg; } EclExc;
 typedef struct EclBaseProxy { EclInstance* inst; EclClass* base; } EclBaseProxy;
 typedef struct EclCode { void* code; } EclCode;
 typedef void (*EclFuncPtr)(Value* result, Value** args, int argc);
 
-typedef struct EclList { int64_t shared; int64_t len, cap; Value* items; } EclList;
+typedef struct EclList { int64_t len, cap; Value* items; } EclList;
 typedef struct EclDictEntry { Value key; Value val; struct EclDictEntry* next; struct EclDictEntry* order_next; } EclDictEntry;
-typedef struct EclDict { int64_t shared; int64_t size; int64_t bucket_count; EclDictEntry** buckets; EclDictEntry* head; EclDictEntry* tail; } EclDict;
+typedef struct EclDict { int64_t size; int64_t bucket_count; EclDictEntry** buckets; EclDictEntry* head; EclDictEntry* tail; } EclDict;
 
 // 内建容器迭代器：kind 0=list/tuple，1=str，2=dict(键)，3=buffer
 typedef struct EclIter { int64_t kind; Value source; int64_t index; } EclIter;
@@ -872,8 +860,8 @@ typedef struct EclIter { int64_t kind; Value source; int64_t index; } EclIter;
 // ============================================================
 // 前置声明
 // ============================================================
-static void value_share(Value* v);
-static void value_release(Value* v);
+static Value value_clone(Value* src);
+static void value_destroy(Value* v);
 static int64_t dll_to_int(Value* v);
 static double dll_to_double(Value* v);
 static char* dll_utf16_to_utf8(const wchar_t* w);
@@ -936,7 +924,6 @@ static int value_eq_raw(Value a, Value b) {
 
 static EclDict* dict_new() {
     EclDict* d = (EclDict*)no_crt_alloc(sizeof(EclDict));
-    d->shared = 1;
     d->size = 0;
     d->bucket_count = DICT_INIT_BUCKETS;
     d->buckets = (EclDictEntry**)no_crt_alloc(DICT_INIT_BUCKETS * sizeof(EclDictEntry*));
@@ -977,15 +964,13 @@ static void dict_put_raw(EclDict* d, Value key, Value val) {
     unsigned int h = value_hash(key) % (unsigned int)d->bucket_count;
     for (EclDictEntry* e = d->buckets[h]; e; e = e->next) {
         if (value_eq_raw(e->key, key)) {
-            value_release(&e->val);
+            // 元素由容器独占（调用方已克隆/移交），直接覆盖旧值。
             e->val = val;
-            value_share(&val);
             return;
         }
     }
     EclDictEntry* e = (EclDictEntry*)no_crt_alloc(sizeof(EclDictEntry));
     e->key = key; e->val = val;
-    value_share(&e->key); value_share(&e->val);
     e->next = d->buckets[h];
     d->buckets[h] = e;
     e->order_next = 0;
@@ -996,7 +981,7 @@ static void dict_put_raw(EclDict* d, Value key, Value val) {
 
 static EclList* list_new() {
     EclList* l = (EclList*)no_crt_alloc(sizeof(EclList));
-    l->shared = 1; l->len = 0; l->cap = 0; l->items = 0;
+    l->len = 0; l->cap = 0; l->items = 0;
     return l;
 }
 static void list_reserve(EclList* l, int64_t need) {
@@ -1005,12 +990,12 @@ static void list_reserve(EclList* l, int64_t need) {
     while (nc < need) nc *= 2;
     Value* ni = (Value*)no_crt_alloc(nc * sizeof(Value));
     for (int64_t i = 0; i < l->len; i++) ni[i] = l->items[i];
+    no_crt_free(l->items);
     l->items = ni; l->cap = nc;
 }
 static void list_push_raw(EclList* l, Value v) {
     list_reserve(l, l->len + 1);
     l->items[l->len++] = v;
-    value_share(&v);
 }
 // 把 str 按 UTF-8 码点拆成单字符 str 追加到 list（len/下标/迭代一致）
 static void push_str_chars(EclList* l, const char* s) {
@@ -1025,89 +1010,10 @@ static void push_str_chars(EclList* l, const char* s) {
 }
 
 // ============================================================
-// value_share / value_release / COW
+// 深拷贝：a <- b 语义（每个变量独占一份数据）
 // ============================================================
-static void value_share(Value* v) {
-    // 无引用计数：所有容器都直接共享/由程序员负责释放
-    (void)v;
-}
-
-static void value_release(Value* v) {
-    // 无 GC、无引用计数：释放由退出时的 runtime_shutdown 统一处理
-    (void)v;
-}
-
-static void list_cow(EclList** lp) {
-    EclList* l = *lp;
-    if (l->shared <= 1) return;
-    EclList* copy = (EclList*)no_crt_alloc(sizeof(EclList));
-    copy->shared = 1;
-    copy->len = l->len;
-    copy->cap = l->len;
-    copy->items = (Value*)no_crt_alloc(l->len * sizeof(Value));
-    for (int64_t i = 0; i < l->len; i++) {
-        copy->items[i] = l->items[i];
-        value_share(&copy->items[i]);
-    }
-    l->shared--;
-    *lp = copy;
-}
-
-static void dict_cow(EclDict** dp) {
-    EclDict* d = *dp;
-    if (d->shared <= 1) return;
-    EclDict* copy = (EclDict*)no_crt_alloc(sizeof(EclDict));
-    copy->shared = 1;
-    copy->size = 0;
-    copy->bucket_count = d->bucket_count;
-    copy->buckets = (EclDictEntry**)no_crt_alloc(d->bucket_count * sizeof(EclDictEntry*));
-    memset(copy->buckets, 0, d->bucket_count * sizeof(EclDictEntry*));
-    copy->head = 0;
-    copy->tail = 0;
-    for (int64_t b = 0; b < d->bucket_count; b++) {
-        for (EclDictEntry* e = d->buckets[b]; e; e = e->next) {
-            EclDictEntry* ne = (EclDictEntry*)no_crt_alloc(sizeof(EclDictEntry));
-            ne->key = e->key; ne->val = e->val;
-            value_share(&ne->key); value_share(&ne->val);
-            unsigned int h = value_hash(e->key) % (unsigned int)copy->bucket_count;
-            ne->next = copy->buckets[h];
-            copy->buckets[h] = ne;
-            ne->order_next = 0;
-            if (copy->tail) copy->tail->order_next = ne; else copy->head = ne;
-            copy->tail = ne;
-            copy->size++;
-        }
-    }
-    d->shared--;
-    *dp = copy;
-}
-
-static void instance_cow(EclInstance** ip) {
-    EclInstance* inst = *ip;
-    if (inst->shared <= 1) return;
-    EclInstance* copy = (EclInstance*)no_crt_alloc(sizeof(EclInstance));
-    copy->shared = 1;
-    copy->cls = inst->cls;
-    copy->attrs = 0;
-    for (EclAttr* a = inst->attrs; a; a = a->next) {
-        EclAttr* na = (EclAttr*)no_crt_alloc(sizeof(EclAttr));
-        na->name = a->name;
-        na->value = a->value;
-        value_share(&na->value);
-        na->next = copy->attrs;
-        copy->attrs = na;
-    }
-    inst->shared--;
-    *ip = copy;
-}
-
-// 深拷贝：a <- b 语义
 static Value value_clone(Value* src) {
     Value v = *src;
-    if (v.tag == VAL_REF) {
-        Value* tail = deref_ptr(src);
-        return value_clone(tail);
-    }
     if (v.tag == VAL_LIST || v.tag == VAL_TUPLE) {
         EclList* old = (EclList*)v.ptr;
         EclList* out = list_new();
@@ -1128,7 +1034,6 @@ static Value value_clone(Value* src) {
     } else if (v.tag == VAL_INSTANCE) {
         EclInstance* old = (EclInstance*)v.ptr;
         EclInstance* out = (EclInstance*)no_crt_alloc(sizeof(EclInstance));
-        out->shared = 1;
         out->cls = old->cls;
         out->attrs = 0;
         for (EclAttr* a = old->attrs; a; a = a->next) {
@@ -1178,12 +1083,10 @@ static Value value_clone(Value* src) {
     return v;
 }
 
-// free(): 物理释放 + 逻辑置空（无 GC/引用计数）
+// free(): 物理释放整个对象图（无 GC / 无引用计数，生命周期由程序员管理）
 static void value_destroy(Value* v) {
     if (!v) return;
-    if (v->tag == VAL_REF) {
-        no_crt_free(v->ptr);
-    } else if (v->tag == VAL_LIST || v->tag == VAL_TUPLE) {
+    if (v->tag == VAL_LIST || v->tag == VAL_TUPLE) {
         EclList* l = (EclList*)v->ptr;
         if (!l) return;
         for (int64_t i = 0; i < l->len; i++) value_destroy(&l->items[i]);
@@ -1596,8 +1499,7 @@ static EclBigInt* make_big_from_val(Value* v) {
 
 void runtime_to_bi(Value* result, Value* v) {
     if (v->tag == VAL_BIGINT) {
-        *result = *v;
-        value_share(result);
+        *result = value_clone(v);
         return;
     }
     if (v->tag == VAL_INT) {
@@ -1751,8 +1653,10 @@ void runtime_add(Value* result, Value* a, Value* b) {
         EclList* la = (EclList*)a->ptr;
         EclList* lb = (EclList*)b->ptr;
         EclList* out = list_new();
-        for (int64_t i = 0; i < la->len; i++) list_push_raw(out, la->items[i]);
-        for (int64_t i = 0; i < lb->len; i++) list_push_raw(out, lb->items[i]);
+        for (int64_t i = 0; i < la->len; i++)
+            list_push_raw(out, value_clone(&la->items[i]));
+        for (int64_t i = 0; i < lb->len; i++)
+            list_push_raw(out, value_clone(&lb->items[i]));
         result->tag = a->tag;
         result->ptr = out;
         return;
@@ -1822,7 +1726,7 @@ static void mul_repeat_list(Value* result, EclList* src, int64_t times) {
         list_reserve(l, src->len * times);
         for (int64_t t = 0; t < times; t++)
             for (int64_t i = 0; i < src->len; i++)
-                list_push_raw(l, src->items[i]);
+                list_push_raw(l, value_clone(&src->items[i]));
     }
     result->tag = VAL_LIST;
     result->ptr = l;
@@ -2325,44 +2229,9 @@ static double my_sqrt(double x) {
     return g;
 }
 
-static Value copy_value(Value v);
-
 static Value copy_value(Value v) {
-    if (v.tag == VAL_LIST) {
-        EclList* src = (EclList*)v.ptr;
-        Value out; out.tag = VAL_LIST; out.ptr = list_new();
-        EclList* dst = (EclList*)out.ptr;
-        for (int64_t i = 0; i < src->len; i++) {
-            Value item = copy_value(src->items[i]);
-            list_push_raw(dst, item);
-            value_release(&item);
-        }
-        return out;
-    }
-    if (v.tag == VAL_TUPLE) {
-        EclList* src = (EclList*)v.ptr;
-        Value out; out.tag = VAL_TUPLE; out.ptr = list_new();
-        EclList* dst = (EclList*)out.ptr;
-        for (int64_t i = 0; i < src->len; i++) {
-            Value item = copy_value(src->items[i]);
-            list_push_raw(dst, item);
-            value_release(&item);
-        }
-        return out;
-    }
-    if (v.tag == VAL_DICT) {
-        EclDict* src = (EclDict*)v.ptr;
-        Value out; out.tag = VAL_DICT; out.ptr = dict_new();
-        EclDict* dst = (EclDict*)out.ptr;
-        for (EclDictEntry* e = src->head; e; e = e->order_next) {
-            Value k = e->key; Value val = copy_value(e->val);
-            dict_put_raw(dst, k, val);
-            value_release(&val);
-        }
-        return out;
-    }
-    value_share(&v);
-    return v;
+    Value tmp = v;
+    return value_clone(&tmp);
 }
 
 static void builtin_write(Value* result, Value** args, int argc, int err) {
@@ -2379,13 +2248,14 @@ static void collect_iterable(Value* result, Value* v) {
     EclList* l = list_new();
     if (v->tag == VAL_LIST || v->tag == VAL_TUPLE) {
         EclList* src = (EclList*)v->ptr;
-        for (int64_t i = 0; i < src->len; i++) list_push_raw(l, src->items[i]);
+        for (int64_t i = 0; i < src->len; i++)
+            list_push_raw(l, value_clone(&src->items[i]));
     } else if (v->tag == VAL_STR) {
         push_str_chars(l, v->s);
     } else if (v->tag == VAL_DICT) {
         EclDict* d = (EclDict*)v->ptr;
         for (EclDictEntry* e = d->head; e; e = e->order_next)
-            list_push_raw(l, e->key);
+            list_push_raw(l, value_clone(&e->key));
     } else if (v->tag == VAL_BUFFER) {
         EclBuffer* b = (EclBuffer*)v->ptr;
         for (int64_t i = 0; i < b->size; i++) {
@@ -2398,7 +2268,7 @@ static void collect_iterable(Value* result, Value* v) {
         for (;;) {
             Value item;
             if (!runtime_iter_next(&item, &it)) break;
-            list_push_raw(l, item);
+            list_push_raw(l, value_clone(&item));
         }
     }
     result->tag = VAL_LIST; result->ptr = l;
@@ -2471,7 +2341,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         if (argc) {
             Value l; builtin_list(&l, args[0]);
             runtime_to_tuple(result, &l);
-            value_release(&l);
+            
         } else {
             result->tag = VAL_TUPLE; result->ptr = list_new();
         }
@@ -2527,8 +2397,8 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         if (start < 0) start = 0;
         if (end > l->len) end = l->len;
         EclList* out = list_new();
-        for (int64_t i = start; i < end; i++) list_push_raw(out, l->items[i]);
-        value_release(result);
+        for (int64_t i = start; i < end; i++)
+            list_push_raw(out, value_clone(&l->items[i]));
         result->tag = VAL_LIST; result->ptr = out;
         return;
     }
@@ -2558,7 +2428,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
             int take = want_max ? (cmp.i == 0) : (cmp.i != 0);
             if (take) best = cur;
         }
-        *result = best; value_share(result);
+        *result = best; 
         return;
     }
     if (my_strcmp(name, "sum") == 0 && argc >= 1) {
@@ -2573,7 +2443,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
             EclList* l = (EclList*)collected.ptr;
             for (int64_t i = 0; i < l->len; i++) runtime_add(&total, &total, &l->items[i]);
         }
-        *result = total; value_share(result);
+        *result = total; 
         return;
     }
     if (my_strcmp(name, "pow") == 0 && argc >= 2) { runtime_pow(result, args[0], args[1]); return; }
@@ -2586,7 +2456,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
     }
     if (my_strcmp(name, "floor") == 0 && argc >= 1) {
         if (args[0]->tag == VAL_FLOAT) { result->tag = VAL_INT; result->i = (int64_t)args[0]->f; }
-        else if (args[0]->tag == VAL_INT) { *result = *args[0]; value_share(result); }
+        else if (args[0]->tag == VAL_INT) { *result = *args[0];  }
         return;
     }
     if (my_strcmp(name, "ceil") == 0 && argc >= 1) {
@@ -2595,7 +2465,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
             int64_t i = (int64_t)f;
             if ((double)i < f) i++;
             result->tag = VAL_INT; result->i = i;
-        } else if (args[0]->tag == VAL_INT) { *result = *args[0]; value_share(result); }
+        } else if (args[0]->tag == VAL_INT) { *result = *args[0];  }
         return;
     }
     if (my_strcmp(name, "round") == 0 && argc >= 1) {
@@ -2658,7 +2528,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         } else if (args[0]->tag == VAL_INT) {
             /* 整数且无位数：原样返回（Python round(int) == int） */
             *result = *args[0];
-            value_share(result);
+            
             /* 有位数时 Python 也返回 int 本身，无需处理 */
         }
         return;
@@ -2876,7 +2746,7 @@ void runtime_define_function(Value* fn, const char* name) {
         nf->next = (EclFunction*)slot->ptr;
     }
     *slot = *fn;
-    value_share(slot);
+    
 }
 
 void runtime_func_set_defaults(Value* fn_val, Value* defaults) {
@@ -2886,7 +2756,7 @@ void runtime_func_set_defaults(Value* fn_val, Value* defaults) {
     fn->defaults = (Value*)no_crt_alloc(fn->param_count * sizeof(Value));
     for (int i = 0; i < fn->param_count; i++) {
         fn->defaults[i] = defaults[i];
-        value_share(&fn->defaults[i]);
+        
     }
 }
 
@@ -2925,7 +2795,7 @@ static void call_bound(Value* out, void* code, EclSig* sig, Value* defaults,
         int n = 0;
         if (self) a[n++] = &self_val;
         for (int i = 0; i < argc && n < 34; i++) a[n++] = args[i];
-        for (int i = 0; i < n; i++) value_share(a[i]);
+        
         ((EclFuncPtr)code)(out, a, n);
         return;
     }
@@ -2994,14 +2864,14 @@ static void call_bound(Value* out, void* code, EclSig* sig, Value* defaults,
             runtime_convert(conv, chosen, t);
         } else {
             *conv = *chosen;
-            value_share(conv);
+            
         }
         vals[i] = conv;
     }
     if (pos < argc && varidx < 0) {
         runtime_raise_error("TypeError: 函数参数过多");
     }
-    for (int i = 0; i < count; i++) value_share(vals[i]);
+    
     ((EclFuncPtr)code)(out, vals, (int)count);
 }
 
@@ -3071,7 +2941,7 @@ static void invoke_method(Value* out, EclMethod* m, EclInstance* self,
 
 static void builtin_list_append(Value* result, Value** args, int argc) {
     if (argc >= 2 && args[0]->tag == VAL_LIST) {
-        list_push_raw((EclList*)args[0]->ptr, *args[1]);
+        list_push_raw((EclList*)args[0]->ptr, value_clone(args[1]));
     }
     result->tag = VAL_NONE; result->i = 0;
 }
@@ -3084,7 +2954,7 @@ static void run_class_bodies(EclClass* cls, EclInstance* inst, int depth) {
         if (my_strcmp(m->name, "__class_body__") == 0) {
             Value r;
             invoke_method(&r, m, inst, 0, 0, 0);
-            value_release(&r);
+            
         }
     }
 }
@@ -3103,7 +2973,6 @@ static void dispatch_call(Value* result, Value* f, Value** args, int argc,
     if (f->tag == VAL_CLASS) {
         EclClass* cls = (EclClass*)f->ptr;
         EclInstance* inst = (EclInstance*)no_crt_alloc(sizeof(EclInstance));
-        inst->shared = 1;
         inst->cls = cls; inst->attrs = 0;
         result->tag = VAL_INSTANCE; result->ptr = inst;
         run_class_bodies(cls, inst, 0);
@@ -3111,7 +2980,7 @@ static void dispatch_call(Value* result, Value* f, Value** args, int argc,
         if (init) {
             Value init_result;
             invoke_method(&init_result, init, inst, args, argc, kwd);
-            value_release(&init_result);
+            
         }
         return;
     }
@@ -3203,7 +3072,7 @@ void runtime_class_method_defaults(EclClass* cls, const char* name,
     m->defaults = (Value*)no_crt_alloc(n * sizeof(Value));
     for (int i = 0; i < n; i++) {
         m->defaults[i] = defaults[i];
-        value_share(&m->defaults[i]);
+        
     }
 }
 void runtime_class_add_method_ex(EclClass* cls, const char* name, void* code, EclSig* sig) {
@@ -3274,7 +3143,7 @@ static void str_method_split(Value* result, Value** args, int argc) {
             part[0] = s[i]; part[1] = 0;
             Value item = make_str_value(part);
             list_push_raw(l, item);
-            value_release(&item);
+            
         }
     } else {
         int64_t start = 0, n = my_strlen(s);
@@ -3292,7 +3161,7 @@ static void str_method_split(Value* result, Value** args, int argc) {
                 part[len] = 0;
                 Value item = make_str_value(part);
                 list_push_raw(l, item);
-                value_release(&item);
+                
                 if (i == n) break;
                 i += seplen;
                 start = i;
@@ -3416,8 +3285,8 @@ static void dict_method_get(Value* result, Value** args, int argc) {
     if (args[0]->tag != VAL_DICT) { result->tag = VAL_NONE; return; }
     EclDict* d = (EclDict*)args[0]->ptr;
     EclDictEntry* e = (argc >= 2) ? dict_find(d, *args[1]) : 0;
-    if (e) { *result = e->val; value_share(result); return; }
-    if (argc >= 3) { *result = *args[2]; value_share(result); return; }
+    if (e) { *result = e->val;  return; }
+    if (argc >= 3) { *result = *args[2];  return; }
     result->tag = VAL_NONE;
 }
 
@@ -3433,7 +3302,7 @@ static void dict_method_keys(Value* result, Value** args, int argc) {
     EclDict* d = (EclDict*)args[0]->ptr;
     EclList* l = (EclList*)result->ptr;
     for (EclDictEntry* e = d->head; e; e = e->order_next)
-        list_push_raw(l, e->key);
+        list_push_raw(l, value_clone(&e->key));
 }
 
 static void dict_method_values(Value* result, Value** args, int argc) {
@@ -3442,14 +3311,14 @@ static void dict_method_values(Value* result, Value** args, int argc) {
     EclDict* d = (EclDict*)args[0]->ptr;
     EclList* l = (EclList*)result->ptr;
     for (EclDictEntry* e = d->head; e; e = e->order_next)
-        list_push_raw(l, e->val);
+        list_push_raw(l, value_clone(&e->val));
 }
 
 static Value make_bound_builtin(Value* self, void* fn) {
     EclBoundMethod* bm = (EclBoundMethod*)no_crt_alloc(sizeof(EclBoundMethod));
     bm->self = 0; bm->m = 0; bm->builtin = fn;
     bm->self_val = *self;
-    value_share(&bm->self_val);
+    
     Value out; out.tag = VAL_BOUND; out.ptr = bm;
     return out;
 }
@@ -3529,7 +3398,7 @@ void runtime_get_attr(Value* out, Value* obj, const char* name) {
         EclAttr* a = find_attr(p->inst, name);
         if (a) {
             *out = a->value;
-            value_share(out);
+            
             return;
         }
         EclMethod* m = find_method(p->base, name);
@@ -3606,7 +3475,7 @@ void runtime_get_attr(Value* out, Value* obj, const char* name) {
             EclDictEntry* e = dict_find((EclDict*)obj->ptr, key);
             if (e) {
                 *out = e->val;
-                value_share(out);
+                
                 return;
             }
         }
@@ -3639,14 +3508,14 @@ void runtime_get_attr(Value* out, Value* obj, const char* name) {
         EclAttr* a = find_attr(inst, name);
         if (a) {
             *out = a->value;
-            value_share(out);
+            
             return;
         }
         EclMethod* m = find_method(inst->cls, name);
         if (m) {
             out->tag = VAL_BOUND;
             out->ptr = make_bound(inst, m);
-            value_share(obj);
+            
             return;
         }
         if (is_dunder(name)) {
@@ -3682,6 +3551,7 @@ void runtime_get_attr(Value* out, Value* obj, const char* name) {
 }
 
 void runtime_set_attr(Value* obj, const char* name, Value* v) {
+    // 值语义：属性赋值深拷贝（每个属性独占一份数据）。
     if (obj->tag == VAL_STRUCT) {
         runtime_struct_set_field(obj, name, v);
         return;
@@ -3694,21 +3564,65 @@ void runtime_set_attr(Value* obj, const char* name, Value* v) {
         EclInstance* inst = (EclInstance*)obj->ptr;
         EclAttr* a = find_attr(inst, name);
         if (a) {
-            value_release(&a->value);
-            a->value = *v;
-            value_share(v);
+            a->value = value_clone(v);
             return;
         }
         a = (EclAttr*)no_crt_alloc(sizeof(EclAttr));
         a->name = my_strdup(name);
+        a->value = value_clone(v);
+        a->next = inst->attrs;
+        inst->attrs = a;
+    }
+}
+// 编译器对新鲜临时值发出的移动版本（临时值无其他引用，直接移交所有权）。
+void runtime_set_attr_move(Value* obj, const char* name, Value* v) {
+    if (obj->tag == VAL_STRUCT) {
+        runtime_struct_set_field(obj, name, v);
+        return;
+    }
+    if (obj->tag == VAL_BASEPROXY) {
+        obj->tag = VAL_INSTANCE;
+        obj->ptr = ((EclBaseProxy*)obj->ptr)->inst;
+    }
+    if (obj->tag == VAL_INSTANCE) {
+        EclInstance* inst = (EclInstance*)obj->ptr;
+        EclAttr* a = find_attr(inst, name);
+        if (a) { a->value = *v; return; }
+        a = (EclAttr*)no_crt_alloc(sizeof(EclAttr));
+        a->name = my_strdup(name);
         a->value = *v;
-        value_share(v);
+        a->next = inst->attrs;
+        inst->attrs = a;
+    }
+}
+// 内部用：绑定引用（生成器状态保存/恢复），不深拷贝、不改变对象身份。
+void runtime_set_attr_share(Value* obj, const char* name, Value* v) {
+    if (obj->tag == VAL_STRUCT) {
+        runtime_struct_set_field(obj, name, v);
+        return;
+    }
+    if (obj->tag == VAL_BASEPROXY) {
+        obj->tag = VAL_INSTANCE;
+        obj->ptr = ((EclBaseProxy*)obj->ptr)->inst;
+    }
+    if (obj->tag == VAL_INSTANCE) {
+        EclInstance* inst = (EclInstance*)obj->ptr;
+        EclAttr* a = find_attr(inst, name);
+        if (a) { a->value = *v; return; }
+        a = (EclAttr*)no_crt_alloc(sizeof(EclAttr));
+        a->name = my_strdup(name);
+        a->value = *v;
         a->next = inst->attrs;
         inst->attrs = a;
     }
 }
 void runtime_new_list(Value* out) { out->tag = VAL_LIST; out->ptr = list_new(); }
 void runtime_list_append(Value* list_val, Value* item) {
+    if (list_val->tag != VAL_LIST) return;
+    list_push_raw((EclList*)list_val->ptr, value_clone(item));
+}
+// 编译器对新鲜临时值（构造器/字面量）发出的移动版本：移交所有权，不再深拷贝。
+void runtime_list_append_move(Value* list_val, Value* item) {
     if (list_val->tag != VAL_LIST) return;
     list_push_raw((EclList*)list_val->ptr, *item);
 }
@@ -3748,13 +3662,7 @@ static void list_pop_impl(Value* result, Value* list_val) {
         return;
     }
 
-    // COW 分离：list 被多个变量共享时先拷贝
-    if (l->shared > 1) {
-        list_cow(&l);
-        list_val->ptr = l;
-    }
-
-    // 弹出尾元素（无引用计数，Value 直接移交）
+    // 弹出尾元素（Value 直接移交给结果；list 不再持有该槽）
     Value item = l->items[l->len - 1];
     l->len--;   // 槽位留在原地，下次 append 直接覆盖
 
@@ -3784,11 +3692,11 @@ static void builtin_list_clear(Value* result, Value** args, int argc) {
     }
     EclList* l = (EclList*)lv->ptr;
     if (!l) return;
-    if (l->shared > 1) {
-        list_cow(&l);
-        lv->ptr = l;
+    for (int64_t i = 0; i < l->len; i++) {
+        value_destroy(&l->items[i]);
+        l->items[i].tag = VAL_NULL;
+        l->items[i].i = 0;
     }
-    for (int64_t i = 0; i < l->len; i++) value_release(&l->items[i]);
     l->len = 0;
 }
 
@@ -3801,7 +3709,11 @@ void runtime_list_pop(Value* result, Value* list_val) {
 void runtime_new_dict(Value* out) { out->tag = VAL_DICT; out->ptr = dict_new(); }
 void runtime_dict_set(Value* dict_val, Value* key, Value* val) {
     if (dict_val->tag != VAL_DICT) return;
-    dict_put_raw((EclDict*)dict_val->ptr, *key, *val);
+    dict_put_raw((EclDict*)dict_val->ptr, value_clone(key), value_clone(val));
+}
+void runtime_dict_set_move(Value* dict_val, Value* key, Value* val) {
+    if (dict_val->tag != VAL_DICT) return;
+    dict_put_raw((EclDict*)dict_val->ptr, value_clone(key), *val);
 }
 // 下标值：int / i64 / i32 / bool 都当整数用（与 NORMALIZE_VALUE 一致）
 static int value_as_index(Value* v, int64_t* out) {
@@ -3873,7 +3785,7 @@ void runtime_get_item(Value* out, Value* obj, Value* idx) {
                                 : "IndexError: tuple index out of range");
         }
         *out = l->items[i];
-        value_share(out);
+        
         return;
     }
 
@@ -3882,7 +3794,7 @@ void runtime_get_item(Value* out, Value* obj, Value* idx) {
         EclDictEntry* e = dict_find(d, *idx);
         if (e) {
             *out = e->val;
-            value_share(out);
+            
             return;
         }
         raise_key_error(idx);
@@ -3919,17 +3831,48 @@ void runtime_set_item(Value* obj, Value* idx, Value* val) {
         if (i < 0 || i >= l->len) {
             runtime_raise_error("IndexError: list assignment index out of range");
         }
-        value_release(&l->items[i]);
-        l->items[i] = *val;
-        value_share(val);
+        // 值语义：元素深拷贝。
+        l->items[i] = value_clone(val);
         return;
     }
 
     if (obj->tag == VAL_DICT) {
-        dict_put_raw((EclDict*)obj->ptr, *idx, *val);
+        dict_put_raw((EclDict*)obj->ptr, value_clone(idx), value_clone(val));
         return;
     }
 
+    runtime_raise_error("TypeError: 对象不支持下标赋值");
+}
+
+// 编译器对新鲜临时值发出的移动版本：移交所有权，不再深拷贝。
+void runtime_set_item_move(Value* obj, Value* idx, Value* val) {
+    obj = deref_ptr(obj);
+    idx = deref_ptr(idx);
+    val = deref_ptr(val);
+    int64_t i = 0;
+    int is_index = value_as_index(idx, &i);
+    if (obj->tag == VAL_BUFFER && is_index) {
+        EclBuffer* b = (EclBuffer*)obj->ptr;
+        if (i < 0) i += b->size;
+        if (i < 0 || i >= b->size) {
+            runtime_raise_error("IndexError: buffer assignment index out of range");
+        }
+        b->data[i] = (unsigned char)(dll_to_int(val) & 0xFF);
+        return;
+    }
+    if (obj->tag == VAL_LIST && is_index) {
+        EclList* l = (EclList*)obj->ptr;
+        if (i < 0) i += l->len;
+        if (i < 0 || i >= l->len) {
+            runtime_raise_error("IndexError: list assignment index out of range");
+        }
+        l->items[i] = *val;
+        return;
+    }
+    if (obj->tag == VAL_DICT) {
+        dict_put_raw((EclDict*)obj->ptr, value_clone(idx), *val);
+        return;
+    }
     runtime_raise_error("TypeError: 对象不支持下标赋值");
 }
 
@@ -4033,7 +3976,7 @@ static int format_value(Value* v, char* out, int cap, int quote_str) {
             // 裸调 call_bound 会绕过捕获栈，方法内读到 unknown
             invoke_method(&r, m, inst, 0, 0, 0);
             n += format_value(&r, out + n, cap - n, 0);
-            value_release(&r);
+            
         } else {
             EclAttr* txt = find_attr(inst, "__exc_text__");
             if (txt && txt->value.tag == VAL_STR && txt->value.s) {
@@ -4199,7 +4142,7 @@ void runtime_int(Value* result, Value* v) {
         // int(BigInt) 保持任意精度；result == v 时无需处理
         if (result != v) {
             *result = *v;
-            value_share(result);
+            
         }
     }
     else if (v->tag == VAL_STR) {
@@ -4600,7 +4543,8 @@ void runtime_list_extend(Value* dest, Value* src) {
     }
     EclList* d = (EclList*)dest->ptr;
     EclList* s = (EclList*)src->ptr;
-    for (int64_t i = 0; i < s->len; i++) list_push_raw(d, s->items[i]);
+    for (int64_t i = 0; i < s->len; i++)
+        list_push_raw(d, value_clone(&s->items[i]));
 }
 
 void runtime_dict_update(Value* dest, Value* src, int64_t strict) {
@@ -4618,7 +4562,7 @@ void runtime_dict_update(Value* dest, Value* src, int64_t strict) {
                 return;
             }
         }
-        dict_put_raw(d, e->key, e->val);
+        dict_put_raw(d, value_clone(&e->key), value_clone(&e->val));
     }
 }
 
@@ -4658,7 +4602,7 @@ void runtime_convert(Value* out, Value* v, const char* type) {
         runtime_bool(out, vv);
     } else {
         *out = *vv;
-        value_share(out);
+        
     }
 }
 
@@ -4669,7 +4613,7 @@ void runtime_using_enter(Value* out, Value* v) {    if (v->tag != VAL_INSTANCE &
         return;
     }
     *out = *v;
-    value_share(out);
+    
 }
 
 void runtime_with_enter(Value* entered, Value* leave_out, Value* obj) {
@@ -4687,7 +4631,7 @@ void runtime_with_enter(Value* entered, Value* leave_out, Value* obj) {
     }
     runtime_call(entered, &enter_fn, 0, 0);
     *leave_out = leave_fn;
-    value_share(leave_out);
+    
 }
 
 int64_t runtime_get_attr_opt(Value* out, Value* obj, const char* name) {
@@ -4696,12 +4640,12 @@ int64_t runtime_get_attr_opt(Value* out, Value* obj, const char* name) {
     if (obj->tag == VAL_INSTANCE) {
         EclInstance* inst = (EclInstance*)obj->ptr;
         EclAttr* a = find_attr(inst, name);
-        if (a) { *out = a->value; value_share(out); return 1; }
+        if (a) { *out = a->value;  return 1; }
         EclMethod* m = find_method(inst->cls, name);
         if (m) {
             out->tag = VAL_BOUND;
             out->ptr = make_bound(inst, m);
-            value_share(obj);
+            
             return 1;
         }
         return 0;
@@ -4973,7 +4917,7 @@ void runtime_get_exc_value(Value* out) {
     if (exc_value_set) {
         // 自定义异常：把 raise 的那个实例原样交出去
         *out = exc_value;
-        value_share(out);
+        
         return;
     }
     EclExc* e = (EclExc*)no_crt_alloc(sizeof(EclExc));
@@ -5020,7 +4964,7 @@ static EclIter* make_native_iter(Value* v) {
     EclIter* it = (EclIter*)no_crt_alloc(sizeof(EclIter));
     it->index = 0;
     it->source = *v;
-    value_share(&it->source);
+    
     if (v->tag == VAL_STR) it->kind = 1;
     else if (v->tag == VAL_DICT) it->kind = 2;
     else if (v->tag == VAL_BUFFER) it->kind = 3;
@@ -5035,7 +4979,7 @@ static void iter_method_iter(Value* result, Value** args, int argc) {
     Value* v = args[0];
     if (v->tag == VAL_ITER) {
         *result = *v;
-        value_share(result);
+        
         return;
     }
     if (v->tag == VAL_LIST || v->tag == VAL_TUPLE || v->tag == VAL_STR ||
@@ -5065,7 +5009,7 @@ void runtime_get_iter(Value* out, Value* obj) {
     }
     if (obj->tag == VAL_ITER) {
         *out = *obj;
-        value_share(out);
+        
         return;
     }
     if (obj->tag == VAL_LIST || obj->tag == VAL_TUPLE || obj->tag == VAL_STR ||
@@ -5111,7 +5055,7 @@ int64_t runtime_iter_next(Value* out, Value* it) {
             EclList* l = (EclList*)iter->source.ptr;
             if (iter->index >= l->len) return 0;
             *out = l->items[iter->index++];
-            value_share(out);
+            
             return 1;
         }
         if (iter->kind == 1) {
@@ -5132,7 +5076,7 @@ int64_t runtime_iter_next(Value* out, Value* it) {
                 e = e->order_next;
             if (!e) return 0;
             *out = e->key;
-            value_share(out);
+            
             iter->index++;
             return 1;
         }
@@ -5261,6 +5205,7 @@ void runtime_free_attr(Value* obj, const char* name) {
 }
 
 void runtime_store_clone(Value* slot, Value* src) {
+    // `<-` 语义：深拷贝。
     Value* dst = deref_ptr(slot);
     if (src->tag == VAL_NULL) {
         dst->tag = VAL_NULL;
@@ -5270,7 +5215,19 @@ void runtime_store_clone(Value* slot, Value* src) {
     *dst = value_clone(src);
 }
 
-// 兼容旧名字：AOT 的 store 现在统一走深拷贝。
+// 编译器对新鲜临时值（new_buffer/字面量/构造器）发出的移动版本：
+// 临时值本来就没有别的变量持有，直接移交所有权，避免克隆泄漏。
+void runtime_store_move(Value* slot, Value* src) {
+    Value* dst = deref_ptr(slot);
+    if (src->tag == VAL_NULL) {
+        dst->tag = VAL_NULL;
+        dst->i = 0;
+        return;
+    }
+    *dst = *src;
+}
+
+// 内部保留：绑定引用（with 资源 / 生成器状态恢复），不用于 `<-`。
 void runtime_store_share(Value* slot, Value* src) {
     Value* dst = deref_ptr(slot);
     if (src->tag == VAL_NULL) { dst->tag = VAL_NULL; dst->i = 0; return; }

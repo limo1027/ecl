@@ -107,6 +107,9 @@ class Compiler:
             self.classes_with_asm = set()
             self.class_info = {}
             self.fallthrough = False
+            # 新鲜临时值：来自字面量/构造器/分配型内置，未与任何变量共享。
+            # 赋给变量/插入容器时可以直接移交所有权（move），无需深拷贝。
+            self.fresh_temps = set()
             # 泛型模板：name -> FuncDefStmt
             self.generic_templates = {}
             # 已经特化出来的函数：(泛型名, 具体类型) -> 特化后的函数名
@@ -214,6 +217,20 @@ class Compiler:
         if type_name is not None:
             root.temp_type[t] = type_name
         return t
+
+    def mark_fresh(self, t):
+        """标记 t 持有独占的新分配值（可以 move，不必深拷贝）。"""
+        self._root().fresh_temps.add(t)
+
+    def is_fresh(self, t):
+        return t in self._root().fresh_temps
+
+    def _emit_store(self, name, src):
+        """`name <- src`：普通值深拷贝；新鲜临时值直接移交所有权。"""
+        if self.is_fresh(src):
+            self.emit('store_move', name, src)
+        else:
+            self.emit('store', name, src)
 
     def new_label(self):
         root = self._root()
@@ -669,13 +686,8 @@ class Compiler:
             self._emit_global_set(self.force_globals[stmt.name], src)
             return
         if stmt.is_ref:
-            if isinstance(stmt.value, Variable):
-                self.emit('ref', stmt.name, stmt.value.name)
-                if stmt.value.name in self.var_types:
-                    self.var_types[stmt.name] = self.var_types[stmt.value.name]
-            else:
-                raise CompileError("ref 必须绑定到变量", stmt)
-            return
+            raise CompileError(
+                "ref 已移除（ECL 0.1.0 新内存模型）；请直接用 a <- b 做深拷贝", stmt)
         if stmt.value is not None:
             src = self.compile_expr(stmt.value)
         else:
@@ -697,7 +709,7 @@ class Compiler:
                     self.emit('expect_len', src, fixed)
         elif self.get_type(src):
             self.var_types[stmt.name] = self.get_type(src)
-        self.emit('store', stmt.name, src)
+        self._emit_store(stmt.name, src)
 
     @staticmethod
     def _fixed_length(type_name):
@@ -931,13 +943,11 @@ class Compiler:
             kind = op[0] if isinstance(op, tuple) and op else None
             if kind == 'var' and len(op) > 2 and op[2] in mapping:
                 out.append(('var', op[1], mapping[op[2]]))
-            elif kind in ('store', 'store_share') and len(op) > 2 \
+            elif kind in ('store', 'store_move', 'store_share') and len(op) > 2 \
                     and op[1] in mapping:
                 out.append((kind, mapping[op[1]], op[2]))
             elif kind == 'free_var' and len(op) > 2 and op[2] in mapping:
                 out.append(('free_var', op[1], mapping[op[2]]))
-            elif kind == 'ref' and len(op) > 2 and op[1] in mapping:
-                out.append(('ref', mapping[op[1]], op[2]))
             elif kind == 'func':
                 new = list(op)
                 new[2] = Compiler._rename_ir_names(op[2], mapping)
@@ -1071,12 +1081,10 @@ class Compiler:
         for op in body_code:
             if not isinstance(op, tuple) or not op:
                 continue
-            if op[0] in ('store', 'store_share') and len(op) > 1:
+            if op[0] in ('store', 'store_move', 'store_share') and len(op) > 1:
                 local_names.add(op[1])
             elif op[0] == 'free_var' and len(op) > 2:
                 local_names.add(op[2])
-            elif op[0] == 'ref' and len(op) > 1:
-                local_names.add(op[1])
         temp_names = sorted(self._collect_ir_temps(body_code))
 
         # 3) 给每个 yield 分配恢复状态：yield -> (state_id, resume_label)
@@ -1119,9 +1127,9 @@ class Compiler:
             for name in sorted(local_names):
                 t = self.new_temp('any')
                 next_code.append(('var', t, name))
-                next_code.append(('set_attr', self_t, f'__gv_{name}', t))
+                next_code.append(('set_attr_share', self_t, f'__gv_{name}', t))
             for tname in temp_names:
-                next_code.append(('set_attr', self_t, f'__gt_{tname}', tname))
+                next_code.append(('set_attr_share', self_t, f'__gt_{tname}', tname))
 
         for idx, op in enumerate(body_code):
             if not isinstance(op, tuple) or not op:
@@ -1141,14 +1149,14 @@ class Compiler:
                 sid, resume_label = yield_info[idx]
                 c_t = self.new_temp('int')
                 next_code.append(('const', c_t, sid))
-                next_code.append(('set_attr', self_t, '__gs', c_t))
+                next_code.append(('set_attr_share', self_t, '__gs', c_t))
                 emit_persist()
                 next_code.append(('return', src_t))
                 next_code.append(('label', resume_label))
             elif kind in ('return', 'return_none', 'return_null'):
                 c_t = self.new_temp('int')
                 next_code.append(('const', c_t, -1))
-                next_code.append(('set_attr', self_t, '__gs', c_t))
+                next_code.append(('set_attr_share', self_t, '__gs', c_t))
                 next_code.append(('goto', exhausted_label))
             elif kind == 'halt':
                 next_code.append(('goto', exhausted_label))
@@ -1187,17 +1195,17 @@ class Compiler:
             param_names.add(pname)
             t = self.new_temp(p.get('type'))
             init_code.append(('var', t, pname))
-            init_code.append(('set_attr', init_self, f'__gv_{pname}', t))
+            init_code.append(('set_attr_share', init_self, f'__gv_{pname}', t))
         none_t = self.new_temp('none')
         init_code.append(('const', none_t, None))
         for name in sorted(local_names):
             if name not in param_names:
-                init_code.append(('set_attr', init_self, f'__gv_{name}', none_t))
+                init_code.append(('set_attr_share', init_self, f'__gv_{name}', none_t))
         zero_t = self.new_temp('int')
         init_code.append(('const', zero_t, 0))
-        init_code.append(('set_attr', init_self, '__gs', zero_t))
+        init_code.append(('set_attr_share', init_self, '__gs', zero_t))
         for tname in temp_names:
-            init_code.append(('set_attr', init_self, f'__gt_{tname}', none_t))
+            init_code.append(('set_attr_share', init_self, f'__gt_{tname}', none_t))
         init_code.append(('return_none',))
         init_code.append(('halt',))
 
@@ -1460,7 +1468,10 @@ class Compiler:
                 if d.type_name:
                     base = d.type_name.split('[')[0].strip().split()[0]
                     val = sub._maybe_convert(val, base)
-                sub.emit('set_attr', self_tmp, d.name, val)
+                if sub.is_fresh(val):
+                    sub.emit('set_attr_move', self_tmp, d.name, val)
+                else:
+                    sub.emit('set_attr', self_tmp, d.name, val)
             sub.emit('return_none')
             sub.emit('halt')
             body_params = [{'name': 'self', 'type': None, 'default': False}]
@@ -1555,7 +1566,7 @@ class Compiler:
             op = 'le' if r.inclusive else 'lt'
             self.emit(op, cmp_tmp, iter_tmp, end_src)
             self.emit('if_not_goto', cmp_tmp, end)
-            self.emit('store', stmt.variable, iter_tmp)
+            self._emit_store(stmt.variable, iter_tmp)
             self._mark_assigned(stmt.variable)
             self.var_types[stmt.variable] = self.get_type(iter_tmp) or 'int'
             self.compile_block(stmt.body)
@@ -1576,7 +1587,7 @@ class Compiler:
             self.emit_label(start)
             item_tmp = self.new_temp('any')
             self.emit('iter_next', item_tmp, it_tmp, end)
-            self.emit('store', stmt.variable, item_tmp)
+            self._emit_store(stmt.variable, item_tmp)
             vt = self.get_type(item_tmp)
             if vt:
                 self.var_types[stmt.variable] = vt
@@ -1688,7 +1699,7 @@ class Compiler:
                 if ec['name']:
                     exc_val = self.new_temp('any')
                     self.emit('current_exc', exc_val)
-                    self.emit('store', ec['name'], exc_val)
+                    self._emit_store(ec['name'], exc_val)
                 self.compile_block(ec['body'])
                 self.emit('goto', finally_label)
                 self.emit_label(nxt)
@@ -1807,7 +1818,7 @@ class Compiler:
             for i, (name, _) in enumerate(targets):
                 item = self.new_temp()
                 self.emit('get_item', item, src, const_int(i))
-                self.emit('store', name, item)
+                self._emit_store(name, item)
         else:
             pre = targets[:star_idx]
             post = targets[star_idx + 1:]
@@ -1823,13 +1834,13 @@ class Compiler:
             for i, (name, _) in enumerate(pre):
                 item = self.new_temp()
                 self.emit('get_item', item, src, const_int(i))
-                self.emit('store', name, item)
+                self._emit_store(name, item)
             for j, (name, _) in enumerate(post):
                 idx = self.new_temp('int')
                 self.emit('sub', idx, length, const_int(len(post) - j))
                 item = self.new_temp()
                 self.emit('get_item', item, src, idx)
-                self.emit('store', name, item)
+                self._emit_store(name, item)
             # star = src[pre : len-post]
             star_name = targets[star_idx][0]
             star_list = self.new_temp('list')
@@ -1853,7 +1864,7 @@ class Compiler:
             self.emit('assign', idx, nxt)
             self.emit('goto', loop)
             self.emit_label(done)
-            self.emit('store', star_name, star_list)
+            self._emit_store(star_name, star_list)
         for t in stmt.targets:
             self.var_types[t.name] = 'any'
             self._mark_assigned(t.name)
@@ -2039,6 +2050,23 @@ class Compiler:
         if self._can_inline(lt_type, rt_type):
             t = self.new_temp(result_type)
             self.emit(native_op, t, lt, rt)
+            # 字符串/容器运算结果总是新分配的值（a+b / a*b 等）：
+            # 赋值给变量时可以直接移交所有权，避免中间结果泄漏。
+            produces_fresh = (
+                result_type in ('list', 'tuple', 'str', 'dict')
+                or (native_op in ('add', 'mul') and (
+                    lt_type in ('list', 'tuple', 'str')
+                    or rt_type in ('list', 'tuple', 'str'))))
+            if produces_fresh:
+                self.mark_fresh(t)
+                # 运算结果已独立分配；吞掉不再被引用的新鲜操作数，
+                # 避免 `[1] * N` 这类表达式每轮泄漏一个临时容器。
+                if self.is_fresh(lt):
+                    self.emit('release', lt)
+                    self._root().fresh_temps.discard(lt)
+                if self.is_fresh(rt):
+                    self.emit('release', rt)
+                    self._root().fresh_temps.discard(rt)
             return t
 
         t = self.new_temp(result_type)
@@ -2265,7 +2293,11 @@ class Compiler:
                          or name in ('global', 'last'))
                 if not known and self.using_stack:
                     # using obj 下的写操作 == obj.name <- value
-                    self.emit('set_attr', self.using_stack[-1], name, val)
+                    if self.is_fresh(val):
+                        self.emit('set_attr_move', self.using_stack[-1],
+                                  name, val)
+                    else:
+                        self.emit('set_attr', self.using_stack[-1], name, val)
                     return val
                 if self.aot_mode and name in self.force_globals:
                     self._emit_global_set(self.force_globals[name], val)
@@ -2275,7 +2307,7 @@ class Compiler:
                 target = self.var_types.get(name)
                 if target:
                     val = self._maybe_convert(val, target)
-                self.emit('store', name, val)
+                self._emit_store(name, val)
                 if val_type:
                     self.var_types[name] = val_type
             elif isinstance(expr.name, Attribute):
@@ -2290,11 +2322,17 @@ class Compiler:
                                                      expr.name.attr), val)
                     return val
                 obj = self.compile_expr(expr.name.obj)
-                self.emit('set_attr', obj, expr.name.attr, val)
+                if self.is_fresh(val):
+                    self.emit('set_attr_move', obj, expr.name.attr, val)
+                else:
+                    self.emit('set_attr', obj, expr.name.attr, val)
             elif isinstance(expr.name, Subscript):
                 obj_src = self.compile_expr(expr.name.obj)
                 idx_src = self.compile_expr(expr.name.index)
-                self.emit('set_item', obj_src, idx_src, val)
+                if self.is_fresh(val):
+                    self.emit('set_item_move', obj_src, idx_src, val)
+                else:
+                    self.emit('set_item', obj_src, idx_src, val)
             return val
 
         if isinstance(expr, Call):
@@ -2311,6 +2349,7 @@ class Compiler:
                 src = expr.args[0].value
                 t = self.new_temp('code')
                 self.emit('new_code', t, src)
+                self.mark_fresh(t)
                 return t
             if (isinstance(expr.func, Variable)
                     and expr.func.name == 'code'
@@ -2381,6 +2420,7 @@ class Compiler:
             if fname in self.known_structs and not expr.args and not expr.kwargs:
                 t = self.new_temp(fname)
                 self.emit('struct_new', t, fname)
+                self.mark_fresh(t)
                 return t
             if fname == 'sizeof' and len(expr.args) == 1:
                 arg = expr.args[0]
@@ -2413,12 +2453,17 @@ class Compiler:
                     return t
                 t = self.new_temp(self.BUILTIN_RET_TYPES.get(fname))
                 self.emit(fname, t, args)
+                if fname in ('str', 'range', 'chr'):
+                    self.mark_fresh(t)
                 return t
             if fname in self.VM_BUILTINS:
                 args = [self.compile_expr(a) for a in expr.args]
                 kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
                 t = self.new_temp(self.BUILTIN_RET_TYPES.get(fname))
                 self.emit('builtin_call', t, fname, args, kwargs)
+                if fname in ('new_buffer', 'clone', 'list', 'tuple', 'dict',
+                             'slice', 'str', 'input', 'code'):
+                    self.mark_fresh(t)
                 return t
 
             func = self.compile_expr(expr.func)
@@ -2426,6 +2471,9 @@ class Compiler:
             kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
             t = self.new_temp(ret_type)
             self.emit('call', t, func, args, kwargs)
+            if fname in self.known_classes:
+                # 类构造器总是返回新实例
+                self.mark_fresh(t)
             return t
 
         if isinstance(expr, AddressOf):
@@ -2469,11 +2517,16 @@ class Compiler:
         if isinstance(expr, ListExpr):
             t = self.new_temp('list')
             self.emit('new_list', t)
+            self.mark_fresh(t)
             for e in expr.elements:
                 if isinstance(e, Starred):
                     self.emit('list_extend', t, self.compile_expr(e.value))
                 else:
-                    self.emit('list_append', t, self.compile_expr(e))
+                    src = self.compile_expr(e)
+                    if self.is_fresh(src):
+                        self.emit('list_append_move', t, src)
+                    else:
+                        self.emit('list_append', t, src)
             return t
 
         if isinstance(expr, TupleExpr):
@@ -2483,21 +2536,30 @@ class Compiler:
                 if isinstance(e, Starred):
                     self.emit('list_extend', ltmp, self.compile_expr(e.value))
                 else:
-                    self.emit('list_append', ltmp, self.compile_expr(e))
+                    src = self.compile_expr(e)
+                    if self.is_fresh(src):
+                        self.emit('list_append_move', ltmp, src)
+                    else:
+                        self.emit('list_append', ltmp, src)
             t = self.new_temp('tuple')
             self.emit('to_tuple', t, ltmp)
+            self.mark_fresh(t)
             return t
 
         if isinstance(expr, DictExpr):
             t = self.new_temp('dict')
             self.emit('new_dict', t)
+            self.mark_fresh(t)
             for k, v in expr.items:
                 if isinstance(k, Starred):
                     self.emit('dict_update', t, self.compile_expr(k.value))
                 else:
                     k_src = self.compile_expr(k)
                     v_src = self.compile_expr(v)
-                    self.emit('dict_set', t, k_src, v_src)
+                    if self.is_fresh(v_src):
+                        self.emit('dict_set_move', t, k_src, v_src)
+                    else:
+                        self.emit('dict_set', t, k_src, v_src)
             return t
 
         if isinstance(expr, Subscript):
@@ -2531,6 +2593,7 @@ class Compiler:
             step = self.compile_expr(expr.step) if expr.step else None
             t = self.new_temp('list')
             self.emit('new_range', t, start, end, expr.inclusive, step)
+            self.mark_fresh(t)
             return t
 
         if isinstance(expr, CodeLiteral):
@@ -2538,6 +2601,7 @@ class Compiler:
                 return self._compile_code_object(expr.source)
             t = self.new_temp('code')
             self.emit('new_code', t, expr.source)
+            self.mark_fresh(t)
             return t
 
         if isinstance(expr, Swap):
@@ -2545,8 +2609,8 @@ class Compiler:
             self.emit('var', lt, expr.left)
             rt = self.new_temp(None)
             self.emit('var', rt, expr.right)
-            self.emit('store', expr.left, rt)
-            self.emit('store', expr.right, lt)
+            self._emit_store(expr.left, rt)
+            self._emit_store(expr.right, lt)
             return lt
 
         raise NotImplementedError(f"未实现的表达式: {type(expr).__name__}")

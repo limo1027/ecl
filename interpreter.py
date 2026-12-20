@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from class_and_vars import (
     EclInstance, EclClass, EclFunction, EclOverload, Cell, NULL, UNKNOWN,
     BaseProxy, ScopeView, I64, I32, EclBuffer, EclStruct, WStr,
-    EclIterator,
+    EclIterator, clone_value, destroy_value,
     _NO_MAGIC, MAGIC_METHODS, REVERSE_METHODS,
 )
 from vm import CodeObject, GlobalView, VM
@@ -515,10 +515,8 @@ class Interpreter:
     # ---------- 内存 ----------
 
     def _builtin_free(self, obj):
-        if isinstance(obj, EclBuffer):
-            obj.free()
-        elif isinstance(obj, EclStruct):
-            obj.values.clear()
+        # free 递归释放对象图；变量槽由 VM 的 free/free_var 等指令置 null。
+        destroy_value(obj)
         return NULL
 
     def _builtin_new_buffer(self, size):
@@ -578,9 +576,9 @@ class Interpreter:
 
     def _builtin_clone(self, obj):
         try:
-            return copy.deepcopy(obj)
+            return clone_value(obj)
         except Exception:
-            return obj
+            return copy.deepcopy(obj)
 
     def _builtin_id(self, obj):
         return id(obj)
@@ -1029,6 +1027,13 @@ class Interpreter:
             '__bor__': '__or__',
             '__band__': '__and__',
         }
+        if isinstance(obj, list) and name == 'append':
+            # 值语义：append 深拷贝元素（变量与容器各持一份，free 互不影响）
+            return lambda v: obj.append(clone_value(v))
+        if isinstance(obj, list) and name == 'extend':
+            return lambda seq: obj.extend(clone_value(x) for x in seq)
+        if isinstance(obj, list) and name == 'clear':
+            return lambda: (destroy_value(obj), None)[1]
         if isinstance(obj, dict) and name == 'has':
             return lambda k: k in obj
         if isinstance(obj, dict) and name == 'get':
@@ -1065,6 +1070,14 @@ class Interpreter:
             return NULL
 
     def set_attr(self, obj, name, val):
+        # `obj.name <- val`：值语义深拷贝（move 版本走 set_attr_share）
+        self._set_attr_raw(obj, name, clone_value(val))
+
+    def set_attr_share(self, obj, name, val):
+        """内部/移交所有权用：直接绑定，不深拷贝。"""
+        self._set_attr_raw(obj, name, val)
+
+    def _set_attr_raw(self, obj, name, val):
         if isinstance(obj, EclStruct):
             obj.values[name] = val
             obj._obj = None

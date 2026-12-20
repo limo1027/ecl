@@ -164,12 +164,16 @@ class AsmGenerator:
                 'runtime_float', 'runtime_bool', 'runtime_type',
                 'runtime_range', 'runtime_to_i64', 'runtime_to_i32',
                 'runtime_new_class', 'runtime_class_add_method',
-                'runtime_get_attr', 'runtime_set_attr', 'runtime_new_list',
-                'runtime_list_append', 'runtime_new_dict', 'runtime_dict_set',
-                'runtime_get_item', 'runtime_set_item', 'runtime_setjmp',
+                'runtime_get_attr', 'runtime_set_attr', 'runtime_set_attr_share',
+                'runtime_set_attr_move', 'runtime_new_list',
+                'runtime_list_append', 'runtime_list_append_move',
+                'runtime_new_dict', 'runtime_dict_set', 'runtime_dict_set_move',
+                'runtime_get_item', 'runtime_set_item', 'runtime_set_item_move',
+                'runtime_setjmp',
                 'runtime_longjmp', 'runtime_push_exception',
                 'runtime_pop_exception', 'runtime_raise_error',
-                'runtime_to_bi', 'runtime_store_share', 'runtime_free',
+                'runtime_to_bi', 'runtime_store_share', 'runtime_store_move',
+                'runtime_free',
                 'runtime_match_eq', 'runtime_is_type', 'runtime_to_tuple',
                 'runtime_iter_list', 'runtime_get_iter', 'runtime_iter_next',
                 'runtime_list_extend',
@@ -182,13 +186,13 @@ class AsmGenerator:
                 'runtime_define_function', 'runtime_class_add_method_ex',
                 'runtime_class_method_defaults', 'runtime_call_kw',
                 'runtime_call_spread', 'runtime_builtin_call',
-                'runtime_new_code', 'runtime_make_ref',
+                'runtime_new_code',
                 'runtime_bigint_from_dec', 'runtime_get_exc_type',
                 'runtime_neg', 'runtime_invert', 'runtime_dll_call',
                 'runtime_dll_register_layouts', 'runtime_export_from_wide',
                 'runtime_export_to_wide', 'runtime_i32_pair',
                 'runtime_i32_unary', 'runtime_store_clone', 'runtime_free_item',
-                'runtime_free_attr', 'runtime_make_ref_slot', 'runtime_deref',
+                'runtime_free_attr', 'runtime_deref',
                 'runtime_buffer_address', 'runtime_struct_new',
                 'runtime_func_captures', 'runtime_cap_get', 'runtime_cap_set',
                 'runtime_method_captures', 'runtime_set_pos']:
@@ -356,7 +360,8 @@ class AsmGenerator:
                      if op[0] == 'method_func'}
         top_globals = set()
         for op in main_ops:
-            if op[0] in ('store', 'store_share') and len(op) > 1:
+            if op[0] in ('store', 'store_move', 'store_share') \
+                    and len(op) > 1:
                 top_globals.add(op[1])
 
         known = func_names | cls_names | top_globals | self._BUILTIN_NAMES
@@ -366,7 +371,8 @@ class AsmGenerator:
                 kind = o[0]
                 if kind == 'var' and len(o) > 2:
                     out.add(o[2])
-                elif kind in ('store', 'store_share') and len(o) > 1:
+                elif kind in ('store', 'store_move', 'store_share') \
+                        and len(o) > 1:
                     out.add(o[1])
                 elif kind == 'func':
                     collect_refs(o[2], out)
@@ -376,7 +382,8 @@ class AsmGenerator:
         def collect_body_stores(ops, out):
             for o in ops:
                 kind = o[0]
-                if kind in ('store', 'store_share') and len(o) > 1:
+                if kind in ('store', 'store_move', 'store_share') \
+                        and len(o) > 1:
                     out.add(o[1])
                 elif kind == 'func':
                     collect_body_stores(o[2], out)
@@ -712,7 +719,7 @@ class AsmGenerator:
         #   进入函数时先把同名全局槽的当前值拷进来，等价于「没赋值时读全局」。
         hoisted = []
         for op in sub_code:
-            if op[0] in ('store', 'store_share'):
+            if op[0] in ('store', 'store_move', 'store_share'):
                 lname = op[1]
             elif op[0] == 'free_var':
                 lname = op[2]
@@ -907,10 +914,8 @@ class AsmGenerator:
             self.gen_const(op)
         elif kind == 'var':
             self.gen_var(op)
-        elif kind == 'store':
+        elif kind in ('store', 'store_move'):
             self.gen_store(op)
-        elif kind == 'ref':
-            self.gen_ref(op)
         elif kind == 'assign':
             self.gen_assign(op)
         elif kind in ('add', 'sub', 'mul', 'div', 'floordiv', 'mod', 'pow',
@@ -960,7 +965,7 @@ class AsmGenerator:
             self.gen_return_const(3)
         elif kind == 'new_list':
             self.gen_new_list(op)
-        elif kind == 'list_append':
+        elif kind in ('list_append', 'list_append_move'):
             self.gen_list_append(op)
         elif kind == 'list_extend':
             self.gen_list_extend(op)
@@ -1038,11 +1043,11 @@ class AsmGenerator:
                 f"    call runtime_new_code")
         elif kind == 'new_dict':
             self.gen_new_dict(op)
-        elif kind == 'dict_set':
+        elif kind in ('dict_set', 'dict_set_move'):
             self.gen_dict_set(op)
         elif kind == 'get_item':
             self.gen_get_item(op)
-        elif kind == 'set_item':
+        elif kind in ('set_item', 'set_item_move'):
             self.gen_set_item(op)
         elif kind == 'address_of':
             _, dest, src = op
@@ -1062,7 +1067,7 @@ class AsmGenerator:
                 f"    call runtime_struct_new")
         elif kind == 'get_attr':
             self.gen_get_attr(op)
-        elif kind == 'set_attr':
+        elif kind in ('set_attr', 'set_attr_move', 'set_attr_share'):
             self.gen_set_attr(op)
         elif kind == 'func':
             self.gen_func(op)
@@ -1091,6 +1096,9 @@ class AsmGenerator:
             self.gen_halt()
         elif kind == 'free':
             self.gen_free(op)
+        elif kind == 'release':
+            off = self.alloc_temp(op[1])
+            self.emit(f"    lea rcx, [rbp{off}]\n    call runtime_free")
         elif kind == 'free_var':
             self.gen_free_var(op)
         elif kind == 'free_item':
@@ -1298,7 +1306,9 @@ class AsmGenerator:
                 f" mov qword ptr [rbp{off + 8}], rax")
 
     def gen_store(self, op):
-        _, name, src = op
+        kind, name, src = op
+        store_fn = "runtime_store_move" if kind == 'store_move' \
+            else "runtime_store_clone"
         off = self.alloc_temp(src)
         if getattr(self, 'current_method_caps', None) \
                 and name in self.current_method_caps:
@@ -1309,7 +1319,7 @@ class AsmGenerator:
                 slot = self.local_vars[name]
                 self.emit(f" lea rcx, [rbp{slot}]")
                 self.emit(f" lea rdx, [rbp{off}]")
-                self.emit(" call runtime_store_clone")
+                self.emit(f" call {store_fn}")
             label = self.get_string_label(name)
             self.emit(f" lea rcx, [{label}]")
             self.emit(f" lea rdx, [rbp{off}]")
@@ -1326,13 +1336,13 @@ class AsmGenerator:
             slot = self.local_vars[name]
             self.emit(f" lea rcx, [rbp{slot}]")
             self.emit(f" lea rdx, [rbp{off}]")
-            self.emit(" call runtime_store_clone")
+            self.emit(f" call {store_fn}")
         else:
             label = self.get_string_label(name)
             self.emit(f" lea rcx, [{label}]\n call get_var")
             self.emit(" mov rcx, rax")
             self.emit(f" lea rdx, [rbp{off}]")
-            self.emit(" call runtime_store_clone")
+            self.emit(f" call {store_fn}")
 
     def _var_slot_addr(self, name, reg):
         if self.in_function and name in self.local_vars:
@@ -1341,15 +1351,6 @@ class AsmGenerator:
             label = self.get_string_label(name)
             self.emit(f"    lea rcx, [{label}]\n    call get_var_slot")
             self.emit(f"    mov {reg}, rax")
-
-    def gen_ref(self, op):
-        _, name, src_name = op
-        tmp = self.alloc_raw(f"__ref_target_{name}", 8)
-        self._var_slot_addr(src_name, 'rdx')
-        self.emit(f"    mov qword ptr [rbp{tmp}], rdx")
-        self._var_slot_addr(name, 'rcx')
-        self.emit(f"    mov rdx, qword ptr [rbp{tmp}]")
-        self.emit("    call runtime_make_ref_slot")
 
     def gen_assign(self, op):
         _, dest, src = op
@@ -1542,7 +1543,7 @@ class AsmGenerator:
                     name = o[2]
                 elif kind == 'global_set' and len(o) > 1:
                     name = o[1]
-                elif kind == 'store' and len(o) > 1:
+                elif kind in ('store', 'store_move') and len(o) > 1:
                     name = o[1]
                 elif kind == 'store_share' and len(o) > 1:
                     name = o[1]
@@ -1990,25 +1991,29 @@ class AsmGenerator:
         self.emit(f"    lea rcx, [rbp{offd}]\n    call runtime_new_list")
 
     def gen_list_append(self, op):
-        _, dest, src = op
+        kind, dest, src = op
+        fn = "runtime_list_append_move" if kind == 'list_append_move' \
+            else "runtime_list_append"
         offd = self.alloc_temp(dest)
         offs = self.alloc_temp(src)
         self.emit(
             f"    lea rcx, [rbp{offd}]\n"
             f"    lea rdx, [rbp{offs}]\n"
-            f"    call runtime_list_append")
+            f"    call {fn}")
 
     def gen_new_dict(self, op):
         offd = self.alloc_temp(op[1])
         self.emit(f"    lea rcx, [rbp{offd}]\n    call runtime_new_dict")
 
     def gen_dict_set(self, op):
-        _, dest, key, val = op
+        kind, dest, key, val = op
+        fn = "runtime_dict_set_move" if kind == 'dict_set_move' \
+            else "runtime_dict_set"
         offk = self.alloc_temp(key)
         offv = self.alloc_temp(val)
         self._emit_value_addr(dest, 'rcx')
         self.emit(f"    lea rdx, [rbp{offk}]\n    lea r8, [rbp{offv}]")
-        self.emit("    call runtime_dict_set")
+        self.emit(f"    call {fn}")
 
     def gen_list_extend(self, op):
         _, dest, src = op
@@ -2279,12 +2284,14 @@ class AsmGenerator:
             f"    call runtime_get_item")
 
     def gen_set_item(self, op):
-        _, obj, idx, src = op
+        kind, obj, idx, src = op
+        fn = "runtime_set_item_move" if kind == 'set_item_move' \
+            else "runtime_set_item"
         offi = self.alloc_temp(idx)
         offs = self.alloc_temp(src)
         self._emit_value_addr(obj, 'rcx')
         self.emit(f"    lea rdx, [rbp{offi}]\n    lea r8, [rbp{offs}]")
-        self.emit("    call runtime_set_item")
+        self.emit(f"    call {fn}")
 
     def _emit_value_addr(self, temp, reg='rcx'):
         """把 temp 对应的“值地址”装进 reg（局部变量用栈槽，全局用 get_var）。"""
@@ -2315,12 +2322,15 @@ class AsmGenerator:
             f"    call runtime_get_attr")
 
     def gen_set_attr(self, op):
-        _, obj, name, src = op
+        kind, obj, name, src = op
+        fn = {'set_attr_move': "runtime_set_attr_move",
+              'set_attr_share': "runtime_set_attr_share"}.get(
+                  kind, "runtime_set_attr")
         offs = self.alloc_temp(src)
         nlabel = self.get_string_label(name)
         self._emit_value_addr(obj, 'rcx')
         self.emit(f"    lea rdx, [{nlabel}]\n    lea r8, [rbp{offs}]")
-        self.emit("    call runtime_set_attr")
+        self.emit(f"    call {fn}")
 
     def gen_class(self, op):
         _, name, bases, methods = op
@@ -2409,7 +2419,7 @@ class AsmGenerator:
                         self.emit(" mov rdx, qword ptr [rax + 8]")
                         self.emit(f" mov qword ptr [rbp{voff + 8}], rdx")
                     else:
-                        # 包围函数局部是 ref：deref 拿 Value，拷 tag/val
+                        # 包围函数局部槽：deref（恒等）拿 Value，拷 tag/val
                         slot = self.local_vars[cname]
                         self.emit(f" lea rcx, [rbp{slot}]")
                         self.emit(" call runtime_deref")

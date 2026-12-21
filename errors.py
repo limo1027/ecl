@@ -12,15 +12,16 @@ class EclException(Exception):
         super().__init__(str(self))
 
     def __str__(self):
-        # ECL 里 str(e) 只要「类型: 消息」（和 AOT 的 str(异常) 一致），
-        # 行列号只在程序崩溃时的报错行里出现，见 format_with_pos()。
-        return f"{self.exc_type}: {self.message}"
+        # ECL 里 str(e) 只要「类型: 消息」（和 AOT 的 str(异常) 一致）；
+        # 没有消息时只保留类型名。行列号只在程序崩溃时的报错行里出现。
+        if self.message:
+            return f"{self.exc_type}: {self.message}"
+        return self.exc_type
 
     def format_with_pos(self):
         """程序崩溃时的输出：带上运行时错误的行列号。"""
         if self.line:
-            return (f"[Line {self.line}, Col {self.col}] "
-                    f"{self.exc_type}: {self.message}")
+            return f"[Line {self.line}, Col {self.col}] {self}"
         return str(self)
 
     def set_position(self, line, col):

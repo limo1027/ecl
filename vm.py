@@ -723,6 +723,15 @@ class VM:
             if hasattr(exc, 'exc_type'):
                 msg = getattr(exc, 'message', str(exc))
                 raise EclException(exc.exc_type, msg)
+            if isinstance(exc, str):
+                # 与 AOT 的 set_current_exception 一致：
+                # "Type: message" 拆成异常类型 + 消息；没有冒号时整个字符串是类型名。
+                if ':' in exc:
+                    exc_type, msg = exc.split(':', 1)
+                    if msg.startswith(' '):
+                        msg = msg[1:]
+                    raise EclException(exc_type, msg)
+                raise EclException(exc, '')
             raise EclException('Exception', str(exc))
         elif kind == 'reraise':
             if self.current_exc is not None:

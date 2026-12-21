@@ -14,7 +14,7 @@ __pycache__/
 tests/.tmp/
 test/temp/
 self_hosting/temp/
-build/
-dist/
+*build/
+*dist/
 node_modules/
 *.vsix

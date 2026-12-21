@@ -1956,7 +1956,7 @@ class Compiler:
 
     @staticmethod
     def _infer_binop_type(op, lt_type, rt_type):
-        numeric = {'int', 'i64', 'float', 'double'}
+        numeric = {'int', 'i64', 'i32', 'float', 'double', 'bi'}
         if op in ('+', '-', '*', '/', '//', '%', '**'):
             if lt_type in numeric and rt_type in numeric:
                 if 'double' in (lt_type, rt_type):
@@ -1965,6 +1965,10 @@ class Compiler:
                     return 'float'
                 if 'i64' in (lt_type, rt_type):
                     return 'i64'
+                if 'i32' in (lt_type, rt_type):
+                    return 'i32'
+                if 'bi' in (lt_type, rt_type):
+                    return 'bi'
                 return 'int'
             if op == '+' and lt_type == 'str' and rt_type == 'str':
                 return 'str'
@@ -1975,14 +1979,20 @@ class Compiler:
             return 'bool'
         if op in ('|', '&', '^', '<<', '>>'):
             if lt_type in numeric and rt_type in numeric:
-                return 'i64' if 'i64' in (lt_type, rt_type) else 'int'
+                if 'i64' in (lt_type, rt_type):
+                    return 'i64'
+                if 'i32' in (lt_type, rt_type):
+                    return 'i32'
+                if 'bi' in (lt_type, rt_type):
+                    return 'bi'
+                return 'int'
             return None
         return None
 
     @staticmethod
     def _can_inline(lt_type, rt_type):
-        builtin = {'int', 'i64', 'float', 'double', 'str', 'bool', 'list',
-                   'dict', 'tuple', 'unknown', 'null', 'none'}
+        builtin = {'int', 'i64', 'i32', 'float', 'double', 'bi', 'str', 'bool',
+                   'list', 'dict', 'tuple', 'unknown', 'null', 'none'}
         return lt_type in builtin and rt_type in builtin
 
     def compile_binary(self, expr):
@@ -2676,9 +2686,9 @@ class Compiler:
             rt = self._static_type(expr.right)
             if expr.op == '+' and lt == 'str' and rt == 'str':
                 return 'str'
-            numeric = ('int', 'i64', 'i32', 'float', 'double')
+            numeric = ('int', 'i64', 'i32', 'float', 'double', 'bi')
             if lt in numeric and rt in numeric:
-                for t in ('double', 'float', 'i64', 'i32'):
+                for t in ('double', 'float', 'i64', 'i32', 'bi'):
                     if t in (lt, rt):
                         return t
                 return 'int'

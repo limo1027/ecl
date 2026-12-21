@@ -1498,17 +1498,21 @@ static EclBigInt* make_big_from_val(Value* v) {
 }
 
 void runtime_to_bi(Value* result, Value* v) {
+    v = deref_ptr(v);
     if (v->tag == VAL_BIGINT) {
         *result = value_clone(v);
         return;
     }
-    if (v->tag == VAL_INT) {
-        EclBigInt* b = (EclBigInt*)no_crt_alloc(sizeof(EclBigInt));
-        bi_init(b); bi_set_i64(b, v->i);
-        result->tag = VAL_BIGINT; result->ptr = b;
+    // bi(any) 与 int(any) 使用同一套转换规则（含 str 解析、float 截断）
+    Value tmp;
+    runtime_int(&tmp, v);
+    if (tmp.tag == VAL_BIGINT) {
+        *result = tmp;
         return;
     }
-    result->tag = VAL_NONE; result->i = 0;
+    EclBigInt* b = (EclBigInt*)no_crt_alloc(sizeof(EclBigInt));
+    bi_init(b); bi_set_i64(b, tmp.i);
+    result->tag = VAL_BIGINT; result->ptr = b;
 }
 
 // ============================================================
@@ -1924,12 +1928,16 @@ void runtime_mod(Value* result, Value* a, Value* b) {
     result->i = 0;
 }
 
+static int bigint_fits_i64(const EclBigInt* b);
+static int64_t bigint_low_i64(const EclBigInt* b);
+
 void runtime_pow(Value* result, Value* a, Value* b) {
     a = deref_ptr(a);
     b = deref_ptr(b);
     reject_unknown(a, b);
     int dbl = (a->tag == VAL_DOUBLE || b->tag == VAL_DOUBLE);
     int is32 = (a->tag == VAL_I32 || b->tag == VAL_I32);
+    int is64 = (a->tag == VAL_I64 || b->tag == VAL_I64);
     Value av = *a, bv = *b;
     NORMALIZE_VALUE(&av);
     NORMALIZE_VALUE(&bv);
@@ -1961,6 +1969,45 @@ void runtime_pow(Value* result, Value* a, Value* b) {
         if (exp < 0) {
             result->tag = VAL_FLOAT;
             result->f = 1.0;
+            return;
+        }
+        if (!is32 && !is64) {
+            // 普通 int 是任意精度：用 BigInt 计算，溢出 int64 时保留为 BigInt。
+            // i64/i32 仍走固定位宽回绕路径（见下面）。
+            EclBigInt* bi_base = make_big_i64(base);
+            EclBigInt* bi_res = make_big_i64(1);
+            while (exp > 0) {
+                if (exp & 1) {
+                    EclBigInt* new_res =
+                        (EclBigInt*)no_crt_alloc(sizeof(EclBigInt));
+                    bi_init(new_res);
+                    bi_mul(new_res, bi_res, bi_base);
+                    no_crt_free(bi_res->limbs);
+                    no_crt_free(bi_res);
+                    bi_res = new_res;
+                }
+                exp >>= 1;
+                if (exp > 0) {
+                    EclBigInt* new_base =
+                        (EclBigInt*)no_crt_alloc(sizeof(EclBigInt));
+                    bi_init(new_base);
+                    bi_mul(new_base, bi_base, bi_base);
+                    no_crt_free(bi_base->limbs);
+                    no_crt_free(bi_base);
+                    bi_base = new_base;
+                }
+            }
+            no_crt_free(bi_base->limbs);
+            no_crt_free(bi_base);
+            if (bigint_fits_i64(bi_res)) {
+                result->tag = VAL_INT;
+                result->i = bigint_low_i64(bi_res);
+                no_crt_free(bi_res->limbs);
+                no_crt_free(bi_res);
+            } else {
+                result->tag = VAL_BIGINT;
+                result->ptr = bi_res;
+            }
             return;
         }
         int64_t r = 1;
@@ -2278,6 +2325,184 @@ static void builtin_list(Value* result, Value* v) {
     collect_iterable(result, v);
 }
 
+// round(int, -digits)：按 Python 语义四舍六入五成双，并支持溢出到 BigInt。
+static void round_int_negative(Value* result, int64_t n, int64_t digits) {
+    const int64_t I64_MAX = (int64_t)0x7FFFFFFFFFFFFFFFULL;
+    const int64_t I64_MIN = -I64_MAX - 1;
+    if (digits >= 0) {
+        result->tag = VAL_INT;
+        result->i = n;
+        return;
+    }
+    if (digits == I64_MIN) {
+        result->tag = VAL_INT;
+        result->i = 0;
+        return;
+    }
+    int64_t d = -digits;
+    if (d >= 20) {
+        // 最大 int64 不足 5 * 10^19，舍入结果必为 0
+        result->tag = VAL_INT;
+        result->i = 0;
+        return;
+    }
+    if (d == 19) {
+        const int64_t half = 5000000000000000000LL;
+        if (n > half || n < -half) {
+            runtime_bigint_from_dec(
+                result, n < 0 ? "-10000000000000000000"
+                              : "10000000000000000000");
+        } else {
+            result->tag = VAL_INT;
+            result->i = 0;
+        }
+        return;
+    }
+
+    int64_t factor = 1;
+    for (int64_t i = 0; i < d; i++) factor *= 10;
+    // 用 floor 商和 [0, factor) 余数做最近偶数舍入
+    int64_t q = n / factor;
+    int64_t r = n % factor;
+    if (r < 0) {
+        q -= 1;
+        r += factor;
+    }
+    int64_t half = factor / 2;
+    int64_t rounded;
+    if (r > half) {
+        rounded = q + 1;
+    } else if (r < half) {
+        rounded = q;
+    } else {
+        rounded = (q % 2 == 0) ? q : q + 1;
+    }
+
+    int overflow = 0;
+    int64_t res = 0;
+    if (rounded > 0 && rounded > I64_MAX / factor) {
+        overflow = 1;
+    } else if (rounded < 0 && rounded < I64_MIN / factor) {
+        overflow = 1;
+    } else {
+        res = rounded * factor;
+    }
+    if (!overflow) {
+        result->tag = VAL_INT;
+        result->i = res;
+        return;
+    }
+
+    EclBigInt* a = make_big_i64(rounded);
+    EclBigInt* b = make_big_i64(factor);
+    EclBigInt* out = (EclBigInt*)no_crt_alloc(sizeof(EclBigInt));
+    bi_init(out);
+    bi_mul(out, a, b);
+    no_crt_free(a->limbs);
+    no_crt_free(a);
+    no_crt_free(b->limbs);
+    no_crt_free(b);
+    result->tag = VAL_BIGINT;
+    result->ptr = out;
+}
+
+// round(BigInt, -digits)：按十进制数字串做最近偶数舍入。
+static void round_bigint_negative(Value* result, Value* src, int64_t digits) {
+    if (digits >= 0) {
+        *result = *src;
+        return;
+    }
+    const int64_t I64_MIN = -((int64_t)0x7FFFFFFFFFFFFFFFULL) - 1;
+    if (digits == I64_MIN) {
+        result->tag = VAL_INT;
+        result->i = 0;
+        return;
+    }
+    int64_t d = -digits;
+    char* s = bi_to_dec((EclBigInt*)src->ptr);
+    int neg = (s[0] == '-');
+    const char* p = s + (neg ? 1 : 0);
+    int64_t len = (int64_t)my_strlen(p);
+    if (len == 1 && p[0] == '0') {
+        result->tag = VAL_INT;
+        result->i = 0;
+        return;
+    }
+    if (d > len) {
+        result->tag = VAL_INT;
+        result->i = 0;
+        return;
+    }
+    int64_t prefix_len = len - d;
+    int round_up = 0;
+    char first = p[prefix_len];
+    if (first > '5') {
+        round_up = 1;
+    } else if (first == '5') {
+        int rest_nonzero = 0;
+        for (int64_t i = 1; i < d; i++) {
+            if (p[prefix_len + i] != '0') {
+                rest_nonzero = 1;
+                break;
+            }
+        }
+        if (rest_nonzero) {
+            round_up = 1;
+        } else if (prefix_len > 0) {
+            char last = p[prefix_len - 1];
+            if (((last - '0') & 1) != 0) round_up = 1;
+        }
+    }
+
+    if (prefix_len == 0) {
+        if (!round_up) {
+            result->tag = VAL_INT;
+            result->i = 0;
+            return;
+        }
+        int64_t out_len = (neg ? 1 : 0) + 1 + d;
+        char* buf = (char*)no_crt_alloc((size_t)out_len + 1);
+        size_t pos = 0;
+        if (neg) buf[pos++] = '-';
+        buf[pos++] = '1';
+        for (int64_t i = 0; i < d; i++) buf[pos++] = '0';
+        buf[pos] = '\0';
+        runtime_bigint_from_dec(result, buf);
+        no_crt_free(buf);
+        return;
+    }
+
+    char* pref = (char*)no_crt_alloc((size_t)prefix_len + 2);
+    memcpy(pref, p, (size_t)prefix_len);
+    pref[prefix_len] = '\0';
+    int64_t plen = prefix_len;
+    if (round_up) {
+        int64_t i = plen - 1;
+        while (i >= 0 && pref[i] == '9') {
+            pref[i] = '0';
+            i--;
+        }
+        if (i >= 0) {
+            pref[i] = (char)(pref[i] + 1);
+        } else {
+            for (int64_t j = plen; j >= 0; j--) pref[j + 1] = pref[j];
+            pref[0] = '1';
+            plen += 1;
+        }
+    }
+    int64_t out_len = (neg ? 1 : 0) + plen + d;
+    char* buf = (char*)no_crt_alloc((size_t)out_len + 1);
+    size_t pos = 0;
+    if (neg) buf[pos++] = '-';
+    memcpy(buf + pos, pref, (size_t)plen);
+    pos += (size_t)plen;
+    for (int64_t i = 0; i < d; i++) buf[pos++] = '0';
+    buf[pos] = '\0';
+    runtime_bigint_from_dec(result, buf);
+    no_crt_free(pref);
+    no_crt_free(buf);
+}
+
 void runtime_builtin_call(Value* result, const char* name, Value** args,
                           int64_t argc) {
     result->tag = VAL_NONE; result->i = 0;
@@ -2330,7 +2555,7 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
         return;
     }
     if (my_strcmp(name, "bi") == 0) {
-        if (argc) runtime_int(result, args[0]);
+        if (argc) runtime_to_bi(result, args[0]);
         return;
     }
     if (my_strcmp(name, "list") == 0) {
@@ -2471,8 +2696,15 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
     if (my_strcmp(name, "round") == 0 && argc >= 1) {
         if (args[0]->tag == VAL_FLOAT || args[0]->tag == VAL_DOUBLE) {
             double f = args[0]->f;
-            int has_digits = (argc >= 2 && args[1]->tag == VAL_INT);
-            int64_t digits = has_digits ? args[1]->i : 0;
+            int has_digits = 0;
+            int64_t digits = 0;
+            if (argc >= 2 && (args[1]->tag == VAL_INT ||
+                              args[1]->tag == VAL_I64 ||
+                              args[1]->tag == VAL_I32 ||
+                              args[1]->tag == VAL_BOOL)) {
+                has_digits = 1;
+                digits = args[1]->i;
+            }
 
             if (digits <= 0) {
                 /* 对整数部分做四舍六入五成双（digits=0 或负数） */
@@ -2525,11 +2757,34 @@ void runtime_builtin_call(Value* result, const char* name, Value** args,
                 result->tag = VAL_FLOAT;
                 result->f = (double)r / scale;
             }
-        } else if (args[0]->tag == VAL_INT) {
-            /* 整数且无位数：原样返回（Python round(int) == int） */
-            *result = *args[0];
-            
-            /* 有位数时 Python 也返回 int 本身，无需处理 */
+        } else if (args[0]->tag == VAL_INT ||
+                   args[0]->tag == VAL_I64 ||
+                   args[0]->tag == VAL_I32 ||
+                   args[0]->tag == VAL_BOOL) {
+            int64_t digits = 0;
+            int has_digits = 0;
+            if (argc >= 2 && (args[1]->tag == VAL_INT ||
+                              args[1]->tag == VAL_I64 ||
+                              args[1]->tag == VAL_I32 ||
+                              args[1]->tag == VAL_BOOL)) {
+                has_digits = 1;
+                digits = args[1]->i;
+            }
+            if (has_digits && digits < 0) {
+                round_int_negative(result, args[0]->i, digits);
+            } else {
+                /* 整数且无位数或 digits >= 0：原样返回（Python round(int)） */
+                *result = *args[0];
+            }
+        } else if (args[0]->tag == VAL_BIGINT) {
+            if (argc >= 2 && (args[1]->tag == VAL_INT ||
+                              args[1]->tag == VAL_I64 ||
+                              args[1]->tag == VAL_I32 ||
+                              args[1]->tag == VAL_BOOL)) {
+                round_bigint_negative(result, args[0], args[1]->i);
+            } else {
+                *result = *args[0];
+            }
         }
         return;
     }
@@ -2773,10 +3028,51 @@ static int value_is_type(Value* v, const char* t) {
     if (!t || !t[0] || my_strcmp(t, "any") == 0) return 1;
     if (my_strcmp(t, "int") == 0) return v->tag == VAL_INT;
     if (my_strcmp(t, "i64") == 0) return v->tag == VAL_I64 || v->tag == VAL_INT;
+    if (my_strcmp(t, "i32") == 0) return v->tag == VAL_I32;
+    if (my_strcmp(t, "bi") == 0) return v->tag == VAL_BIGINT;
     if (my_strcmp(t, "bool") == 0) return v->tag == VAL_BOOL;
     if (my_strcmp(t, "float") == 0) return v->tag == VAL_FLOAT || v->tag == VAL_INT;
     if (my_strcmp(t, "double") == 0) return v->tag == VAL_DOUBLE || v->tag == VAL_INT;
-    if (my_strcmp(t, "str") == 0) return v->tag == VAL_STR;
+    if (my_strcmp(t, "str") == 0 || my_strcmp(t, "cstr") == 0)
+        return v->tag == VAL_STR;
+    if (my_strcmp(t, "list") == 0) return v->tag == VAL_LIST;
+    if (my_strcmp(t, "tuple") == 0) return v->tag == VAL_TUPLE;
+    if (my_strcmp(t, "dict") == 0) return v->tag == VAL_DICT;
+    if (my_strcmp(t, "function") == 0)
+        return v->tag == VAL_FUNCTION || v->tag == VAL_BOUND;
+    if (my_strcmp(t, "none") == 0) return v->tag == VAL_NONE;
+    if (my_strcmp(t, "null") == 0) return v->tag == VAL_NULL;
+    if (my_strcmp(t, "unknown") == 0) return v->tag == VAL_UNKNOWN;
+    if (my_strcmp(t, "ptr") == 0) return v->tag == VAL_INT;
+    if (my_strcmp(t, "code") == 0) return v->tag == VAL_CODE;
+    if (my_strcmp(t, "buffer") == 0) return v->tag == VAL_BUFFER;
+    if (my_strcmp(t, "wstr") == 0) return v->tag == VAL_WSTR;
+    if (my_strcmp(t, "iterator") == 0) return v->tag == VAL_ITER;
+    if (my_strcmp(t, "generator") == 0) {
+        if (v->tag == VAL_INSTANCE)
+            return find_method(((EclInstance*)v->ptr)->cls,
+                               "__generator__") != 0;
+        return 0;
+    }
+    if (v->tag == VAL_INSTANCE)
+        return my_strcmp(((EclInstance*)v->ptr)->cls->name, t) == 0;
+    if (v->tag == VAL_STRUCT)
+        return my_strcmp(((EclStruct*)v->ptr)->type_name, t) == 0;
+    return 0;
+}
+
+// 用于重载选择：区分「类型精确匹配」与「数值隐式转换」。
+static int value_is_exact_type(Value* v, const char* t) {
+    if (!t || !t[0] || my_strcmp(t, "any") == 0) return 1;
+    if (my_strcmp(t, "int") == 0) return v->tag == VAL_INT;
+    if (my_strcmp(t, "i64") == 0) return v->tag == VAL_I64;
+    if (my_strcmp(t, "i32") == 0) return v->tag == VAL_I32;
+    if (my_strcmp(t, "bi") == 0) return v->tag == VAL_BIGINT;
+    if (my_strcmp(t, "bool") == 0) return v->tag == VAL_BOOL;
+    if (my_strcmp(t, "float") == 0) return v->tag == VAL_FLOAT;
+    if (my_strcmp(t, "double") == 0) return v->tag == VAL_DOUBLE;
+    if (my_strcmp(t, "str") == 0 || my_strcmp(t, "cstr") == 0)
+        return v->tag == VAL_STR;
     if (my_strcmp(t, "list") == 0) return v->tag == VAL_LIST;
     if (my_strcmp(t, "tuple") == 0) return v->tag == VAL_TUPLE;
     if (my_strcmp(t, "dict") == 0) return v->tag == VAL_DICT;
@@ -2784,7 +3080,9 @@ static int value_is_type(Value* v, const char* t) {
         return v->tag == VAL_FUNCTION || v->tag == VAL_BOUND;
     if (v->tag == VAL_INSTANCE)
         return my_strcmp(((EclInstance*)v->ptr)->cls->name, t) == 0;
-    return 1;
+    if (v->tag == VAL_STRUCT)
+        return my_strcmp(((EclStruct*)v->ptr)->type_name, t) == 0;
+    return value_is_type(v, t);
 }
 
 static void call_bound(Value* out, void* code, EclSig* sig, Value* defaults,
@@ -2918,10 +3216,24 @@ static EclFunction* choose_overload(EclFunction* fn, Value** args, int argc) {
             if (!provided) used_defaults++;
             const char* t = p->sig->types ? p->sig->types[i] : 0;
             if (t && t[0] && provided && i < argc) {
-                if (value_is_type(args[i], t)) score += 2;
-                else if (my_strcmp(t, "int") == 0 || my_strcmp(t, "float") == 0 ||
-                         my_strcmp(t, "double") == 0 || my_strcmp(t, "i64") == 0) score += 1;
-                else ok = 0;
+                int expect_numeric =
+                    my_strcmp(t, "int") == 0 || my_strcmp(t, "i64") == 0 ||
+                    my_strcmp(t, "i32") == 0 || my_strcmp(t, "float") == 0 ||
+                    my_strcmp(t, "double") == 0;
+                int actual_numeric =
+                    args[i]->tag == VAL_INT || args[i]->tag == VAL_I64 ||
+                    args[i]->tag == VAL_I32 || args[i]->tag == VAL_FLOAT ||
+                    args[i]->tag == VAL_DOUBLE || args[i]->tag == VAL_BOOL;
+                if (value_is_exact_type(args[i], t)) {
+                    // 精确匹配：不罚分（score 越低越优先）
+                } else if (expect_numeric && actual_numeric) {
+                    // 数值隐式转换（如 int -> float）罚 1 分
+                    score += 1;
+                } else if (value_is_type(args[i], t)) {
+                    // 其它兼容匹配
+                } else {
+                    ok = 0;
+                }
             }
         }
         if (!ok) continue;
@@ -4468,6 +4780,7 @@ void runtime_is_type(Value* out, Value* v, const char* name) {
         r = (v->tag == VAL_INT || v->tag == VAL_BIGINT);
     else if (my_strcmp(name, "i64") == 0) r = (v->tag == VAL_I64);
     else if (my_strcmp(name, "i32") == 0) r = (v->tag == VAL_I32);
+    else if (my_strcmp(name, "bi") == 0) r = (v->tag == VAL_BIGINT);
     else if (my_strcmp(name, "cstr") == 0) r = (v->tag == VAL_STR);
     else if (my_strcmp(name, "ptr") == 0) r = (v->tag == VAL_INT);
     else if (my_strcmp(name, "bool") == 0) r = (v->tag == VAL_BOOL);

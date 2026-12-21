@@ -22,7 +22,7 @@ BUILTIN_TYPES = {
 
 # 可以在 match 中作为类型模式使用的内置类型
 MATCH_TYPE_NAMES = {
-    'int', 'i64', 'i32', 'str', 'float', 'double', 'bool', 'list', 'dict',
+    'int', 'i64', 'i32', 'bi', 'str', 'float', 'double', 'bool', 'list', 'dict',
     'tuple', 'code', 'function', 'any', 'none', 'cstr', 'ptr', 'buffer',
     'wstr', 'generator',
 }
@@ -880,6 +880,105 @@ class I32(int):
 class WStr(str):
     """宽字符串字面量 w"..."。"""
     __slots__ = ()
+
+
+def _bigint_result(result):
+    """BigInt 参与的整数运算结果仍保持 bi 类型标签。"""
+    if type(result) is int:
+        return BigInt(result)
+    return result
+
+
+class BigInt(int):
+    """解释器侧 BigInt 值。
+
+    Python 的 int 本身已是任意精度；这里用 int 子类保留 "bi" 类型标签，
+    让 type() / is 与 AOT 的 VAL_BIGINT 一致。
+    """
+
+    __slots__ = ()
+
+    def __add__(self, other):
+        return _bigint_result(int.__add__(self, other))
+
+    def __radd__(self, other):
+        return _bigint_result(int.__radd__(self, other))
+
+    def __sub__(self, other):
+        return _bigint_result(int.__sub__(self, other))
+
+    def __rsub__(self, other):
+        return _bigint_result(int.__rsub__(self, other))
+
+    def __mul__(self, other):
+        return _bigint_result(int.__mul__(self, other))
+
+    def __rmul__(self, other):
+        return _bigint_result(int.__rmul__(self, other))
+
+    def __floordiv__(self, other):
+        return _bigint_result(int.__floordiv__(self, other))
+
+    def __rfloordiv__(self, other):
+        return _bigint_result(int.__rfloordiv__(self, other))
+
+    def __mod__(self, other):
+        return _bigint_result(int.__mod__(self, other))
+
+    def __rmod__(self, other):
+        return _bigint_result(int.__rmod__(self, other))
+
+    def __pow__(self, other, modulo=None):
+        if modulo is None:
+            return _bigint_result(int.__pow__(self, other))
+        return _bigint_result(pow(int(self), other, modulo))
+
+    def __rpow__(self, other):
+        return _bigint_result(int.__rpow__(self, other))
+
+    def __and__(self, other):
+        return _bigint_result(int.__and__(self, other))
+
+    def __rand__(self, other):
+        return _bigint_result(int.__rand__(self, other))
+
+    def __or__(self, other):
+        return _bigint_result(int.__or__(self, other))
+
+    def __ror__(self, other):
+        return _bigint_result(int.__ror__(self, other))
+
+    def __xor__(self, other):
+        return _bigint_result(int.__xor__(self, other))
+
+    def __rxor__(self, other):
+        return _bigint_result(int.__rxor__(self, other))
+
+    def __lshift__(self, other):
+        return _bigint_result(int.__lshift__(self, other))
+
+    def __rlshift__(self, other):
+        return _bigint_result(int.__rlshift__(self, other))
+
+    def __rshift__(self, other):
+        return _bigint_result(int.__rshift__(self, other))
+
+    def __rrshift__(self, other):
+        return _bigint_result(int.__rrshift__(self, other))
+
+    def __neg__(self):
+        return BigInt(int.__neg__(self))
+
+    def __pos__(self):
+        return BigInt(int.__pos__(self))
+
+    def __invert__(self):
+        return BigInt(int.__invert__(self))
+
+    def __round__(self, ndigits=None):
+        if ndigits is None:
+            return BigInt(int(self))
+        return BigInt(round(int(self), int(ndigits)))
 
 
 class EclBuffer:

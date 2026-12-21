@@ -41,6 +41,8 @@ class AsmGenerator:
         self.sig_counter = 0
         self.func_label_by_id = {}
         self.funcs_with_defaults = set()
+        self.func_caps = {}
+        self.current_func_caps = set()
         self.dll_specs = {}
         self.struct_specs = []
         self.export_funcs = []
@@ -261,6 +263,7 @@ class AsmGenerator:
         # 上面的 captures_by_id 恒为空。这里在后端自己算自由变量名单，
         # gen_class 打包时从包围函数栈槽快照，方法体读时走 runtime_cap_get。
         self._compute_method_caps(func_ops, nested_ops, main_ops)
+        self._compute_func_caps(func_ops, nested_ops, main_ops)
 
         for op in func_ops + nested_ops:
             if op[0] == 'method_func' and op[2] == '__asm__':
@@ -411,6 +414,92 @@ class AsmGenerator:
                     and not n.startswith('L')}
             if free:
                 self.method_caps[(cls, meth)] = sorted(free)
+
+    def _compute_func_caps(self, func_ops, nested_ops, main_ops):
+        """计算嵌套普通函数的自由变量捕获名单。
+
+        普通函数体里用裸名引用外层函数的参数/局部变量时，AOT 需要像方法一样
+        把这些值快照进函数对象的捕获字典。这里按 IR 的嵌套关系做词法作用域
+        分析：只把祖先函数真正拥有的局部名算作捕获，其余保持全局读取。
+        """
+        children = {}
+        local_names = {}
+        direct_refs = {}
+        seen = set()
+
+        def scan(op, parent_id):
+            fid = id(op)
+            if fid in seen:
+                return
+            seen.add(fid)
+            children[fid] = []
+            if parent_id is not None:
+                children[parent_id].append(fid)
+            loc = set()
+            for p in (op[3] or []):
+                loc.add(p['name'])
+            if op[4]:
+                loc.add(op[4])
+            if op[5]:
+                loc.add(op[5])
+            refs = set()
+            for o in op[2]:
+                kind = o[0]
+                if kind == 'func':
+                    scan(o, fid)
+                    continue
+                if kind == 'method_func':
+                    # 方法捕获由 _compute_method_caps / gen_class 单独处理
+                    continue
+                if kind in ('store', 'store_move', 'store_share') \
+                        and len(o) > 1:
+                    loc.add(o[1])
+                    refs.add(o[1])
+                elif kind == 'free_var' and len(o) > 2:
+                    loc.add(o[2])
+                    refs.add(o[2])
+                elif kind == 'var' and len(o) > 2:
+                    refs.add(o[2])
+            local_names[fid] = loc
+            direct_refs[fid] = refs
+
+        for op in func_ops:
+            if op[0] == 'func':
+                scan(op, None)
+
+        free_total = {}
+
+        def compute_free(fid):
+            if fid in free_total:
+                return
+            loc = local_names[fid]
+            result = set(direct_refs[fid]) - loc
+            for cid in children.get(fid, []):
+                compute_free(cid)
+                # 子函数需要的名字若已被当前函数声明为局部，由子函数从当前
+                # 函数捕获；否则需要从更外层传下来。
+                result |= (free_total[cid] - loc)
+            free_total[fid] = result
+
+        for fid in local_names:
+            compute_free(fid)
+
+        caps = {}
+
+        def assign(fid, available):
+            fcaps = free_total[fid] & available
+            caps[fid] = fcaps
+            child_available = available | local_names[fid] | fcaps
+            for cid in children.get(fid, []):
+                assign(cid, child_available)
+
+        for op in func_ops:
+            if op[0] == 'func':
+                assign(id(op), set())
+
+        self.func_caps = {
+            fid: sorted(names) for fid, names in caps.items() if names
+        }
 
     def _make_sig(self, params):
         """生成 EclSig 静态数据：count / names / types / varargs / kwargs。"""
@@ -589,9 +678,12 @@ class AsmGenerator:
 
     def gen_function(self, func_op):
         _, name, sub_code, params, varargs, kwargs, ret_type, defaults = func_op
+        saved_caps = self.current_func_caps
+        self.current_func_caps = set(self.func_caps.get(id(func_op), ()))
         self._gen_value_function(
             self.func_label_by_id.get(id(func_op), f"func_{name}"),
             name, sub_code, params, varargs, kwargs, ret_type, defaults)
+        self.current_func_caps = saved_caps
 
     def gen_method_function(self, op):
         _, cls_name, mname, sub_code, params, varargs, kwargs, ret_type, \
@@ -1270,6 +1362,18 @@ class AsmGenerator:
                 f" mov rax, qword ptr [rcx + 8]\n"
                 f" mov qword ptr [rbp{off + 8}], rax")
             return
+        if self.current_func_caps and name in self.current_func_caps:
+            # 嵌套普通函数的裸名捕获读：沿函数对象的捕获字典读取
+            label = self.get_string_label(name)
+            self.emit(f" lea rcx, [{label}]\n call runtime_cap_get")
+            self.emit(" mov rcx, rax")
+            self.emit(
+                f" mov rax, qword ptr [rcx]\n"
+                f" mov qword ptr [rbp{off}], rax")
+            self.emit(
+                f" mov rax, qword ptr [rcx + 8]\n"
+                f" mov qword ptr [rbp{off + 8}], rax")
+            return
         if name.startswith('__cap_'):
             # compiler 侧改名捕获读
             label = self.get_string_label(name)
@@ -1315,6 +1419,18 @@ class AsmGenerator:
             # 方法捕获写：局部槽照写（本方法后续若有非捕获读路径仍可用），
             # 再同步进捕获字典。必须放在 local_vars 检查之前，
             # 否则 hoisted 局部名只会写局部槽，其他方法看不见。
+            if self.in_function and name in self.local_vars:
+                slot = self.local_vars[name]
+                self.emit(f" lea rcx, [rbp{slot}]")
+                self.emit(f" lea rdx, [rbp{off}]")
+                self.emit(f" call {store_fn}")
+            label = self.get_string_label(name)
+            self.emit(f" lea rcx, [{label}]")
+            self.emit(f" lea rdx, [rbp{off}]")
+            self.emit(" call runtime_cap_set")
+            return
+        if self.current_func_caps and name in self.current_func_caps:
+            # 嵌套普通函数的裸名捕获写：局部槽（若存在）与捕获字典同步
             if self.in_function and name in self.local_vars:
                 slot = self.local_vars[name]
                 self.emit(f" lea rcx, [rbp{slot}]")
@@ -1726,7 +1842,10 @@ class AsmGenerator:
         self.emit("    call runtime_dll_call")
 
     def gen_cap_dict(self, op, fn_off, name):
-        caps = self.captures_by_id.get(id(op))
+        caps = list(self.captures_by_id.get(id(op), ()))
+        for cname in self.func_caps.get(id(op), ()):
+            if cname not in caps:
+                caps.append(cname)
         if not caps:
             return
         dict_off = self.alloc_temp(f"__caps_{name}")
@@ -1736,13 +1855,45 @@ class AsmGenerator:
             clabel = self.get_string_label(cname)
             voff = self.alloc_temp(f"__capv_{name}_{cname}")
             koff = self.alloc_temp(f"__capk_{name}_{cname}")
-            # 读全局槽当前值：get_var 返回槽指针(rax)，tag/val 分别拷出
-            self.emit(f" lea rcx, [{clabel}]")
-            self.emit(" call get_var")
-            self.emit(" mov rdx, qword ptr [rax]")
-            self.emit(f" mov qword ptr [rbp{voff}], rdx")
-            self.emit(" mov rdx, qword ptr [rax + 8]")
-            self.emit(f" mov qword ptr [rbp{voff + 8}], rdx")
+            if cname.startswith('__cap_'):
+                # compiler 侧全局捕获槽：get_var 返回槽指针(rax)
+                self.emit(f" lea rcx, [{clabel}]")
+                self.emit(" call get_var")
+                self.emit(" mov rdx, qword ptr [rax]")
+                self.emit(f" mov qword ptr [rbp{voff}], rdx")
+                self.emit(" mov rdx, qword ptr [rax + 8]")
+                self.emit(f" mov qword ptr [rbp{voff + 8}], rdx")
+            elif self.current_func_caps and cname in self.current_func_caps:
+                # 当前函数自身也是闭包：从当前函数的捕获栈取值
+                self.emit(f" lea rcx, [{clabel}]")
+                self.emit(" call runtime_cap_get")
+                self.emit(" mov rcx, rax")
+                self.emit(
+                    f" mov rdx, qword ptr [rcx]\n"
+                    f" mov qword ptr [rbp{voff}], rdx")
+                self.emit(
+                    f" mov rdx, qword ptr [rcx + 8]\n"
+                    f" mov qword ptr [rbp{voff + 8}], rdx")
+            elif self.in_function and cname in self.local_vars:
+                # 包围函数的局部槽：快照当前值
+                slot = self.local_vars[cname]
+                self.emit(f" lea rcx, [rbp{slot}]")
+                self.emit(" call runtime_deref")
+                self.emit(" mov rcx, rax")
+                self.emit(
+                    f" mov rdx, qword ptr [rcx]\n"
+                    f" mov qword ptr [rbp{voff}], rdx")
+                self.emit(
+                    f" mov rdx, qword ptr [rcx + 8]\n"
+                    f" mov qword ptr [rbp{voff + 8}], rdx")
+            else:
+                # 兜底：普通全局槽
+                self.emit(f" lea rcx, [{clabel}]")
+                self.emit(" call get_var")
+                self.emit(" mov rdx, qword ptr [rax]")
+                self.emit(f" mov qword ptr [rbp{voff}], rdx")
+                self.emit(" mov rdx, qword ptr [rax + 8]")
+                self.emit(f" mov qword ptr [rbp{voff + 8}], rdx")
             # key = 字符串名
             self.emit(f" mov qword ptr [rbp{koff}], 2")
             self.emit(f" lea rax, [{clabel}]")

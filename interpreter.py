@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from class_and_vars import (
     EclInstance, EclClass, EclFunction, EclOverload, Cell, NULL, UNKNOWN,
-    BaseProxy, ScopeView, I64, I32, EclBuffer, EclStruct, WStr,
+    BaseProxy, ScopeView, I64, I32, BigInt, EclBuffer, EclStruct, WStr,
     EclIterator, clone_value, destroy_value,
     _NO_MAGIC, MAGIC_METHODS, REVERSE_METHODS,
 )
@@ -47,7 +47,7 @@ class Interpreter:
         g['float'] = Cell(self._builtin_float)
         g['double'] = Cell(self._builtin_double)
         g['bool'] = Cell(self._builtin_bool)
-        g['bi'] = Cell(self._builtin_int)
+        g['bi'] = Cell(self._builtin_bi)
         g['code'] = Cell(self._builtin_code)
         g['range'] = Cell(self._builtin_range)
         g['list'] = Cell(self._builtin_list)
@@ -183,6 +183,8 @@ class Interpreter:
             return 'i64'
         if isinstance(obj, I32):
             return 'i32'
+        if isinstance(obj, BigInt):
+            return 'bi'
         if isinstance(obj, int):
             return 'int'
         if isinstance(obj, Decimal):
@@ -291,7 +293,20 @@ class Interpreter:
             return list(obj.keys())
         return list(obj)
 
+    @staticmethod
+    def _quote_str(s):
+        """容器内字符串的展示格式，与 AOT print_value_inner/format_value 一致。"""
+        s = s.replace('\\', '\\\\')
+        s = s.replace("'", "\\'")
+        s = s.replace('"', '\\"')
+        s = s.replace('\n', '\\n')
+        s = s.replace('\t', '\\t')
+        return "'" + s + "'"
+
     def _builtin_str(self, obj):
+        return self._format_value(obj, False)
+
+    def _format_value(self, obj, quote_str):
         if obj is None:
             return "none"
         if obj is NULL:
@@ -302,7 +317,7 @@ class Interpreter:
             method_stmt = obj.cls.find_method('__str__')
             if method_stmt is not None:
                 result = self.call_method_ir(method_stmt, obj, [], {})
-                return self._builtin_str(result)
+                return self._format_value(result, quote_str)
             text = obj.attrs.get('__exc_text__')
             if isinstance(text, str):
                 return text
@@ -317,11 +332,18 @@ class Interpreter:
                 and obj.__self__ is self \
                 and getattr(obj, '__name__', '').startswith('_builtin_'):
             return f"<type {obj.__name__[len('_builtin_'):]}>"
+        if isinstance(obj, str) and not isinstance(obj, WStr):
+            return self._quote_str(obj) if quote_str else obj
         if isinstance(obj, (list, tuple)):
-            # 容器：元素递归走同一条 str 化路径，保证内外行为一致
-            inner = [self._builtin_str(x) for x in obj]
+            # 容器内的元素递归格式化；字符串元素使用引号包裹
+            inner = [self._format_value(x, True) for x in obj]
             return "(" + ", ".join(inner) + ")" if isinstance(obj, tuple) \
                 else "[" + ", ".join(inner) + "]"
+        if isinstance(obj, dict):
+            inner = [f"{self._format_value(k, True)}: "
+                     f"{self._format_value(v, True)}"
+                     for k, v in obj.items()]
+            return "{" + ", ".join(inner) + "}"
         return str(obj)
 
     def _builtin_int(self, obj):
@@ -330,6 +352,8 @@ class Interpreter:
         if obj is NULL:
             return NULL
         try:
+            if isinstance(obj, BigInt):
+                return obj
             if isinstance(obj, bool):
                 return int(obj)
             if isinstance(obj, (int, float, Decimal)):
@@ -341,6 +365,14 @@ class Interpreter:
             self.error(
                 f"cannot convert {self._builtin_type(obj)} to int",
                 None, 'TypeError')
+
+    def _builtin_bi(self, obj):
+        if isinstance(obj, BigInt):
+            return obj
+        value = self._builtin_int(obj)
+        if value is NULL:
+            return NULL
+        return BigInt(int(value))
 
     def _builtin_i64(self, obj):
         if obj is NULL:
@@ -672,7 +704,7 @@ class Interpreter:
             if base == 'str':
                 return self._builtin_str(value)
             if base == 'bi':
-                return self._builtin_int(value)
+                return self._builtin_bi(value)
         return value
 
     def is_type(self, value, name):
@@ -690,6 +722,8 @@ class Interpreter:
             return isinstance(value, I64)
         if name == 'i32':
             return isinstance(value, I32)
+        if name == 'bi':
+            return isinstance(value, BigInt)
         if name == 'int':
             return isinstance(value, int) and not isinstance(
                 value, (bool, I64, I32))

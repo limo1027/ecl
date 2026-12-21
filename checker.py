@@ -49,8 +49,8 @@ BUILTIN_NAMES = {
     'StopIteration'
 }
 
-NUMERIC_TYPES = {'int', 'i64', 'i32', 'float', 'double'}
-SCALAR_TYPES = {'int', 'i64', 'i32', 'float', 'double', 'str', 'bool',
+NUMERIC_TYPES = {'int', 'i64', 'i32', 'float', 'double', 'bi'}
+SCALAR_TYPES = {'int', 'i64', 'i32', 'float', 'double', 'bi', 'str', 'bool',
                 'none', 'null', 'unknown', 'code', 'function', 'list',
                 'dict', 'tuple', 'cstr', 'ptr', 'buffer', 'wstr',
                 'generator'}
@@ -606,6 +606,10 @@ class Checker:
         if vt == 'list':
             elem_type = 'any'
         for t in stmt.targets:
+            if t.name in ('global', 'last'):
+                raise CheckError(
+                    f"Cannot assign to reserved keyword '{t.name}'",
+                    line=stmt.line, col=stmt.col)
             if self.lookup(t.name) is not None:
                 # 已存在则视为重新赋值
                 info = self.lookup(t.name)
@@ -1133,6 +1137,8 @@ class Checker:
                         return 'i64'
                     if 'i32' in (lt, rt):
                         return 'i32'
+                    if 'bi' in (lt, rt):
+                        return 'bi'
                     return 'int'
                 if expr.op == '+' and lt == 'str' and rt == 'str':
                     return 'str'
@@ -1145,6 +1151,8 @@ class Checker:
                         return 'i64'
                     if 'i32' in (lt, rt):
                         return 'i32'
+                    if 'bi' in (lt, rt):
+                        return 'bi'
                     return 'int'
                 return 'unknown'
             return 'unknown'
@@ -1170,6 +1178,10 @@ class Checker:
                 if name == 'FALLTHROUGH':
                     raise CheckError(
                         "FALLTHROUGH cannot be used as a value",
+                        line=expr.line, col=expr.col)
+                if name in ('global', 'last'):
+                    raise CheckError(
+                        f"Cannot assign to reserved keyword '{name}'",
                         line=expr.line, col=expr.col)
                 info = self.lookup(name)
                 if info is None:

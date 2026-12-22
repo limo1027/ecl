@@ -1103,7 +1103,7 @@ class Parser:
             name = self.expect('IDENTIFIER').value
         func = self.parse_function()
         return DecoratorStmt(target, name, func.body,
-                             line=start.line, col=start.col)
+                             line=start.line, col=start.col, func=func)
 
     def parse_external_exec(self):
         """@@flat_class(code)：外部语言执行语法。

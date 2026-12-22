@@ -562,6 +562,8 @@ class DecoratorStmt(Stmt):
     body: List[Stmt]
     line: int = 0
     col: int = 0
+    # 被装饰的完整函数定义；body 保留为 func.body 的引用（兼容旧代码）。
+    func: Optional[FuncDefStmt] = None
 
 
 @dataclass

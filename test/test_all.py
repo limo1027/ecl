@@ -25,16 +25,17 @@ OUT_DIR = os.path.join(HERE, "temp")
 EXPECT_COMPILE_FAIL = {
     11: "expected str, got int",          # 检查器：__asm__ 返回类型
     12: "must return str",                # asm.py：编译期求值兜底
-    17: "does not accept the type 'any'", # 检查器：泛型函数拒绝 any 实参
+    17: "does not accept the type 'any'",  # 检查器：泛型函数拒绝 any 实参
     18: "does not support type 'str'",    # 检查器：实参类型不在泛型白名单
 }
 
-TOTAL = 19
+TOTAL = 20
 
 # 未捕获的运行时错误必须带「[行 X, 列 Y]」：AOT 和解释器都要有。
 # (名字, 源码, 两端输出里都必须出现的片段)
 CRASH_CASES = [
-    ("index out of range", "x <- [1, 2, 3]\nprint(x[10])\n", "[Line 2, Col 8]"),
+    ("index out of range",
+     "x <- [1, 2, 3]\nprint(x[10])\n", "[Line 2, Col 8]"),
     ("index out of range inside function",
      "def boom(x) -> int:\n    y <- x[5]\n    return y\nend\n"
      "print(boom([1, 2]))\n", "[Line 2, Col 11]"),
@@ -67,7 +68,8 @@ def check_crash_positions(python, failures):
         ok = True
         for mode, out in (("AOT", aot_out), ("interpreter", run_out)):
             if want not in out:
-                print(f"[FAIL] {mode} crash position {name}: missing {want!r} in output")
+                print(
+                    f"[FAIL] {mode} crash position {name}: missing {want!r} in output")
                 print(f"       got: {out.strip()[-200:]}")
                 ok = False
         if ok:
@@ -158,10 +160,12 @@ def main():
         if want_fail is not None:
             out = (r.stdout or "") + (r.stderr or "")
             if r.returncode == 0:
-                print(f"[FAIL] test{i}: expected compile failure, but it succeeded")
+                print(
+                    f"[FAIL] test{i}: expected compile failure, but it succeeded")
                 failures.append(i)
             elif want_fail not in out:
-                print(f"[FAIL] test{i}: error message does not contain {want_fail!r}")
+                print(
+                    f"[FAIL] test{i}: error message does not contain {want_fail!r}")
                 print(f"       got: {out.strip()[:200]}")
                 failures.append(i)
             else:
@@ -207,7 +211,8 @@ def main():
                     break
             failures.append(i)
             continue
-
+        if b"ALL TESTS PASSED" not in a:
+            print("[FALI] not all pass")
         print(f"[PASS] test{i}")
 
     check_crash_positions(python, failures)

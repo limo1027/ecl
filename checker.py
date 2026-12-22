@@ -174,7 +174,11 @@ class Checker:
                 self._register_import(stmt)
         # 3) 预注册顶层函数/类，允许前向引用
         for stmt in program.body:
-            if isinstance(stmt, FuncDefStmt):
+            if isinstance(stmt, DecoratorStmt) and stmt.func is not None:
+                self._register_signature(stmt.func)
+                if stmt.func.visibility == 'public':
+                    self._check_export(stmt.func)
+            elif isinstance(stmt, FuncDefStmt):
                 self._register_signature(stmt)
                 if stmt.visibility == 'public':
                     self._check_export(stmt)
@@ -315,7 +319,17 @@ class Checker:
                           if isinstance(s, ClassDefStmt)}
 
         for s in mod_program.body:
-            if isinstance(s, FuncDefStmt):
+            if isinstance(s, DecoratorStmt) and s.func is not None:
+                orig = s.func.name
+                if stmt.names:
+                    if orig not in from_names:
+                        continue
+                    new_name = from_names[orig]
+                else:
+                    new_name = prefix + orig
+                s.func.name = new_name
+                self._register_signature(s.func)
+            elif isinstance(s, FuncDefStmt):
                 orig = s.name
                 if stmt.names:
                     if orig not in from_names:
@@ -437,6 +451,9 @@ class Checker:
         elif isinstance(stmt, FuncDefStmt):
             self.check_function_def(stmt)
 
+        elif isinstance(stmt, DecoratorStmt):
+            self.check_decorator(stmt)
+
         elif isinstance(stmt, ClassDefStmt):
             self.check_class_def(stmt)
 
@@ -534,7 +551,7 @@ class Checker:
         elif isinstance(stmt, UsingStmt):
             self.check_using(stmt)
 
-        elif isinstance(stmt, (ImportStmt, DecoratorStmt)):
+        elif isinstance(stmt, ImportStmt):
             pass
 
     # ---------- 定义检查 ----------
@@ -855,6 +872,21 @@ class Checker:
             self.in_function -= 1
             self.current_return_type = old_return
             self.pop_scope()
+
+    def check_decorator(self, stmt):
+        """@something def f(): ... end 脱糖后的检查：函数体 + something(f)。"""
+        if stmt.func is None:
+            raise CheckError(
+                "Malformed decorator statement",
+                line=stmt.line, col=stmt.col)
+        self.check_function_def(stmt.func)
+        target_expr = Variable(stmt.target, line=stmt.line, col=stmt.col)
+        if stmt.name:
+            target_expr = Attribute(target_expr, stmt.name,
+                                    line=stmt.line, col=stmt.col)
+        func_expr = Variable(stmt.func.name, line=stmt.line, col=stmt.col)
+        self.check_expr(Call(target_expr, [func_expr], [],
+                             line=stmt.line, col=stmt.col))
 
     def _register_class_info(self, stmt, class_name, bases=()):
         """登记类名、直接方法名与基类（供 @@ 的 __exec__ 检查使用）。"""

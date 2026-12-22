@@ -372,6 +372,56 @@ end
   - StopIteration 是内建异常名，可被 except 捕获。
   - 自定义类没有 __iter__ 时，for 抛 TypeError（不可迭代）。
 
+10. 装饰器（@something）
+@something
+def func():
+    ...
+end
+
+* 脱糖规则
+  @something
+  def func():
+      ...
+  end
+  →
+  def func():
+      ...
+  end
+  func <- something(func)
+
+* 语义
+  - 先按普通函数定义 func，再求值 something(func)，
+    并把返回值重新绑定到变量 func；之后调用 func 得到装饰后的结果。
+  - 装饰器在 def 执行时求值一次，不是每次调用 func 时都执行。
+  - 装饰器只接收一个参数：被装饰的函数值。
+  - 支持 @something 和 @something.name 两种写法：
+      @deco        → func <- deco(func)
+      @obj.method  → func <- obj.method(func)
+  - AOT 与解释器语义一致：装饰后的函数名按函数值调用，
+    不能走编译期直接调用原函数的优化。
+
+* 示例
+  def trace(fn):
+      def wrapper(*args):
+          print("call")
+          return fn(*args)
+      end
+      return wrapper
+  end
+
+  @trace
+  def add(a, b):
+      return a + b
+  end
+
+  print(add(2, 3))      # 输出 call 然后 5
+
+* 约束
+  - 只能装饰函数（def）；不能装饰 class / struct / 变量。
+  - 泛型函数（def T[...] ...）暂不支持装饰。
+  - 被装饰的函数不做 int 特化，避免绕过装饰后的函数值。
+  - 类方法上的 @ 装饰暂未支持。
+
 ================================================================
 六、 面向对象 (类)
 ================================================================

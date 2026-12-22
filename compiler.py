@@ -1,6 +1,7 @@
 from class_and_vars import (
     # 程序结构
     CompoundStmt, FuncDefStmt, ClassDefStmt, StructDefStmt,
+    DecoratorStmt,
     ImportStmt, UsingStmt, DllImportStmt,
     # 语句
     IfStmt, WhileStmt, ForStmt, TryStmt, WithStmt, MatchStmt,
@@ -115,6 +116,8 @@ class Compiler:
             # 已经特化出来的函数：(泛型名, 具体类型) -> 特化后的函数名
             self.specialized = {}
             self.specialize_depth = 0
+            # 名字被重新绑定过的函数（装饰器等）：AOT 下不能再用直接 call
+            self.reassigned_funcs = set()
         self.code = []
         self.exception_table = []
         self.temp_counter = 0
@@ -248,6 +251,10 @@ class Compiler:
             self.assigned_names.add(name)
             self.assigned_order.append(name)
 
+    def _mark_reassigned_func(self, name):
+        """函数名被重新绑定（例如装饰器 desugar 的 f <- deco(f)）。"""
+        self._root().reassigned_funcs.add(name)
+
     def _collect_last_attrs(self, node, out):
         if node is None or isinstance(node, (str, int, float, bool)):
             return
@@ -320,6 +327,13 @@ class Compiler:
             # 模块内部 class A(B) 的基类引用也要同步改名）
             own_class_names = {s.name for s in mod_program.body
                                if isinstance(s, ClassDefStmt)}
+            # 模块自己声明的函数名：装饰器 @deco 里的 deco 也要跟着加前缀
+            own_func_names = set()
+            for s in mod_program.body:
+                if isinstance(s, FuncDefStmt):
+                    own_func_names.add(s.name)
+                elif isinstance(s, DecoratorStmt) and s.func is not None:
+                    own_func_names.add(s.func.name)
 
             # 递归处理模块内部的 import
             resolved_body = []
@@ -329,7 +343,7 @@ class Compiler:
                 else:
                     resolved_body.append(stmt)
 
-            return (resolved_body, own_class_names,
+            return (resolved_body, own_class_names, own_func_names,
                     dict(mod_program.generic_templates or {}))
 
         def resolve_import(import_stmt):
@@ -340,7 +354,7 @@ class Compiler:
             loaded = load_module_ast(module_name)
             if loaded is None:
                 return []
-            mod_body, own_class_names, mod_generics = loaded
+            mod_body, own_class_names, own_func_names, mod_generics = loaded
 
             # 建立别名映射
             # e.g., from math import cube as c -> {"cube": "c"}
@@ -359,7 +373,20 @@ class Compiler:
 
             expanded_body = []
             for stmt in mod_body:
-                if isinstance(stmt, (FuncDefStmt, ClassDefStmt)):
+                if isinstance(stmt, DecoratorStmt) and stmt.func is not None:
+                    # 被装饰的函数名和装饰器引用遵循同一套扁平命名
+                    orig_name = stmt.func.name
+                    if import_stmt.names:
+                        if orig_name in from_imports:
+                            stmt.func.name = from_imports[orig_name]
+                        stmt.target = from_imports.get(stmt.target, stmt.target)
+                    else:
+                        stmt.func.name = prefix + orig_name
+                        if stmt.target in own_func_names \
+                                or stmt.target in own_class_names:
+                            stmt.target = prefix + stmt.target
+                    expanded_body.append(stmt)
+                elif isinstance(stmt, (FuncDefStmt, ClassDefStmt)):
                     orig_name = stmt.name
 
                     if import_stmt.names:
@@ -442,7 +469,18 @@ class Compiler:
         # ---------- 收集函数签名（支持同名重载） ----------
         self.func_names = set()
         for stmt in program.body:
-            if isinstance(stmt, FuncDefStmt):
+            if isinstance(stmt, DecoratorStmt) and stmt.func is not None:
+                # 装饰器脱糖：def f ... end; f <- deco(f)
+                fn = stmt.func
+                self.func_names.add(fn.name)
+                self._mark_reassigned_func(fn.name)
+                ret_type = ('generator' if contains_yield(fn.body)
+                            else fn.return_type)
+                self.func_sigs.setdefault(fn.name, []).append((
+                    [p.get('type') for p in fn.params],
+                    ret_type,
+                ))
+            elif isinstance(stmt, FuncDefStmt):
                 self.func_names.add(stmt.name)
                 # 含 yield 的函数调用返回 generator 实例
                 ret_type = ('generator' if contains_yield(stmt.body)
@@ -546,6 +584,8 @@ class Compiler:
             return self.compile_define(stmt)
         if isinstance(stmt, FuncDefStmt):
             return self.compile_func_def(stmt)
+        if isinstance(stmt, DecoratorStmt):
+            return self.compile_decorator(stmt)
         if isinstance(stmt, ClassDefStmt):
             return self.compile_class_def(stmt)
         if isinstance(stmt, IfStmt):
@@ -1301,7 +1341,43 @@ class Compiler:
         self.emit('func', stmt.name, sub.code, clean_params,
                   stmt.varargs, stmt.kwargs, ret_type, defaults)
 
+    def compile_decorator(self, stmt):
+        """@something 脱糖为：先定义 def 函数，再 f <- something(f)。
+
+        装饰器支持 @something 和 @something.name 两种写法。
+        """
+        func = stmt.func
+        if func is None:
+            raise CompileError("Malformed decorator statement", stmt)
+        if func.is_generic:
+            raise CompileError(
+                "Generic functions cannot be decorated", stmt)
+        if self.int_mode:
+            raise CompileError(
+                "Decorators are not supported in int_mode functions", stmt)
+        # 函数名之后会被重新绑定，AOT 调用必须走运行时函数值，
+        # 不能走 func_<name> 的直接调用优化。
+        self._mark_reassigned_func(func.name)
+        # 装饰后的函数不做 int 特化：int_call 会绕过新的函数值。
+        func.is_decorated = True
+        self.compile_func_def(func)
+
+        target_expr = Variable(stmt.target, line=stmt.line, col=stmt.col)
+        if stmt.name:
+            target_expr = Attribute(target_expr, stmt.name,
+                                    line=stmt.line, col=stmt.col)
+        func_expr = Variable(func.name, line=stmt.line, col=stmt.col)
+        decorator_call = Call(target_expr, [func_expr], [],
+                              line=stmt.line, col=stmt.col)
+        assign = Assign(
+            Variable(func.name, line=stmt.line, col=stmt.col),
+            decorator_call,
+            line=stmt.line, col=stmt.col)
+        self.compile_expr(assign)
+
     def _is_int_func(self, stmt):
+        if getattr(stmt, 'is_decorated', False):
+            return False
         if stmt.varargs or stmt.kwargs:
             return False
         # 带默认参数的不做 int 特化：int 版本没有默认值机制，
@@ -2161,6 +2237,12 @@ class Compiler:
                  or name in ('global', 'last'))
         if known or not self.using_stack:
             self.emit('var', t, name)
+            if name in self._root().reassigned_funcs:
+                # 名字已被装饰器重新绑定：AOT 直接 call func_<name> 会绕过
+                # 新的函数值，这里多经一次 assign，让调用走 runtime_call。
+                alias = self.new_temp(vt)
+                self.emit('assign', alias, t)
+                return alias
             return t
 
         # using 链：后 using 的成员优先
@@ -2296,6 +2378,9 @@ class Compiler:
             if isinstance(expr.name, Variable):
                 name = expr.name.name
                 self._mark_assigned(name)
+                if name in self.func_names:
+                    # 函数名被赋值（包括装饰器 desugar）后按变量值调用
+                    self._mark_reassigned_func(name)
                 known = (name in self.var_types
                          or name in self.bound_names
                          or name in self.func_names

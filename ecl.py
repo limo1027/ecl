@@ -26,6 +26,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import platform
 
 import dl
 import repl
@@ -73,6 +74,19 @@ def resolve_module_path(module):
         if candidate.exists():
             return candidate
     return None
+
+
+def detect_arch():
+    m = platform.machine().lower()
+    if m in ('amd64', 'x86_64'):
+        return 'x64'
+    if m in ('x86', 'i386', 'i686'):
+        return 'x86'
+    if m in ('arm64', 'aarch64'):
+        return 'arm64'
+    if m in ('arm', 'armv7l'):
+        return 'arm'
+    return m
 
 
 def collect_imported_files(content, seen=None):
@@ -538,18 +552,20 @@ def find_linker():
 
 
 def find_sdk_lib_dirs():
-    """找不到 MSVC 时，直接用 Windows SDK 的 x64 库目录。"""
-    sdk_root = pathlib.Path(
-        os.environ.get('WindowsSdkDir',
-                       r'C:\Program Files (x86)\Windows Kits\10'))
+    """找不到 MSVC 时，直接用 ./sdk_lib 的 Machine 库目录。"""
+    arch = detect_arch()
+    sdk_root = pathlib.Path(__file__).resolve().parent / "sdk_lib"
     sdk_lib = sdk_root / 'Lib'
     dirs = []
     if sdk_lib.exists():
-        versions = sorted((p for p in sdk_lib.iterdir() if p.is_dir()),
-                          key=lambda p: p.name, reverse=True)
+        versions = sorted(
+            (p for p in sdk_lib.iterdir() if p.is_dir()),
+            key=lambda p: p.name,
+            reverse=True,
+        )
         for version in versions:
-            for sub in (version / 'um' / 'x64',
-                        version / 'ucrt' / 'x64'):
+            for sub in (version / 'um' / arch,
+                        version / 'ucrt' / arch):
                 if sub.exists() and sub not in dirs:
                     dirs.append(sub)
     return dirs
@@ -583,7 +599,7 @@ def _link_command(linker, objs, out_file, target, def_file, lib_dirs):
     lld = linker.name.lower().startswith('lld')
     args = [str(linker), *[str(o) for o in objs], f'/OUT:{out_file}']
     if lld:
-        args.append('/MACHINE:X64')
+        args.append(f'/MACHINE:{detect_arch().upper()}')
     args += ['/NODEFAULTLIB', '/DEBUG:NONE', '/OPT:REF', '/OPT:ICF']
     if target == 'dll':
         args += ['/DLL', '/NOENTRY', f'/DEF:{def_file}']
@@ -635,7 +651,8 @@ def compile_aot(content, source_path, args, remove_output=None):
                 if cpath.exists():
                     cpath.unlink()
             except OSError as e:
-                print(f"Warning: could not remove {cpath}: {e}", file=sys.stderr)
+                print(
+                    f"Warning: could not remove {cpath}: {e}", file=sys.stderr)
         return
     # ---------- 组装 + 链接 ----------
     # 优先使用项目目录的 uasm64.exe / lld-link.exe，而不是 MSVC 的 ml64/link。
@@ -774,7 +791,8 @@ def compile_aot(content, source_path, args, remove_output=None):
                     path.unlink()
                     removed.append(path)
             except OSError as e:
-                print(f"Warning: could not remove {path}: {e}", file=sys.stderr)
+                print(
+                    f"Warning: could not remove {path}: {e}", file=sys.stderr)
         if removed and getattr(args, 'verbose', False):
             for path in removed:
                 print(f"Removed intermediate file: {path}", file=sys.stderr)
@@ -858,10 +876,12 @@ def build_parser():
                         help='Output file (default stdout)')
     p_dump.add_argument('--flat', action='store_true',
                         help='Flatten nested func/method_func')
-    p_dump.add_argument('--pretty', action='store_true', help='Indented view (includes flat)')
+    p_dump.add_argument('--pretty', action='store_true',
+                        help='Indented view (includes flat)')
 
     # ---- load ----
-    p_load = sub.add_parser('load', help='Rebuild .eclc from text (for debugging)')
+    p_load = sub.add_parser(
+        'load', help='Rebuild .eclc from text (for debugging)')
     p_load.add_argument('text', type=pathlib.Path)
     p_load.add_argument('-o', '--output', type=pathlib.Path, required=True,
                         help='Path of output .eclc')

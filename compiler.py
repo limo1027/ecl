@@ -90,6 +90,9 @@ class Compiler:
             self.var_types = dict(parent.var_types)
             self.func_sigs = parent.func_sigs
             self.func_names = parent.func_names
+            self.concrete_overloads = parent.concrete_overloads
+            self.generic_methods = parent.generic_methods
+            self.generic_method_by_name = parent.generic_method_by_name
             self.known_classes = parent.known_classes
             self.known_structs = parent.known_structs
             self.struct_layouts = parent.struct_layouts
@@ -102,6 +105,12 @@ class Compiler:
             self.var_types = {}
             self.func_sigs = {}
             self.func_names = set()
+            # 普通（非泛型）函数的重载元数据：name -> [meta, ...]
+            self.concrete_overloads = {}
+            # 类内泛型方法：类名 -> 方法名 -> [FuncDefStmt, ...]
+            self.generic_methods = {}
+            # 泛型方法反查：方法名 -> [类名, ...]
+            self.generic_method_by_name = {}
             self.known_classes = set()
             self.known_structs = {}
             self.struct_layouts = {}
@@ -111,10 +120,12 @@ class Compiler:
             # 新鲜临时值：来自字面量/构造器/分配型内置，未与任何变量共享。
             # 赋给变量/插入容器时可以直接移交所有权（move），无需深拷贝。
             self.fresh_temps = set()
-            # 泛型模板：name -> FuncDefStmt
+            # 泛型模板：name -> [FuncDefStmt, ...]
             self.generic_templates = {}
-            # 已经特化出来的函数：(泛型名, 具体类型) -> 特化后的函数名
+            # 已经特化出来的函数：(id(模板), 具体类型) -> 特化后的函数名
             self.specialized = {}
+            # 公开泛型特化的导出信息
+            self.public_generic_exports = []
             self.specialize_depth = 0
             # 名字被重新绑定过的函数（装饰器等）：AOT 下不能再用直接 call
             self.reassigned_funcs = set()
@@ -254,6 +265,41 @@ class Compiler:
     def _mark_reassigned_func(self, name):
         """函数名被重新绑定（例如装饰器 desugar 的 f <- deco(f)）。"""
         self._root().reassigned_funcs.add(name)
+
+    def _record_concrete_func(self, stmt, name=None, ret_type=None):
+        """登记普通函数/重载的签名与参数元数据（供泛型重载决议用）。"""
+        name = name or stmt.name
+        if ret_type is None:
+            ret_type = ('generator' if contains_yield(stmt.body)
+                        else stmt.return_type)
+        self.func_names.add(name)
+        self.func_sigs.setdefault(name, []).append((
+            [p.get('type') for p in stmt.params], ret_type,
+        ))
+        params = stmt.params
+        self.concrete_overloads.setdefault(name, []).append({
+            'name': name,
+            'param_names': [p['name'] for p in params],
+            'param_types': [p.get('type') for p in params],
+            'param_defaults': [p.get('default') is not None for p in params],
+            'varargs': stmt.varargs,
+            'varargs_type': getattr(stmt, 'varargs_type', None),
+            'varargs_index': getattr(stmt, 'varargs_index', None),
+            'kwargs': stmt.kwargs,
+            'kwargs_type': getattr(stmt, 'kwargs_type', None),
+            'return_type': ret_type,
+        })
+
+    def _record_generic_method(self, class_name, stmt):
+        """登记类里的泛型方法模板（类编译时预生成特化方法）。"""
+        root = self._root()
+        methods = root.generic_methods.setdefault(class_name, {})
+        lst = methods.setdefault(stmt.name, [])
+        if not any(t is stmt for t in lst):
+            lst.append(stmt)
+        by_name = root.generic_method_by_name.setdefault(stmt.name, [])
+        if class_name not in by_name:
+            by_name.append(class_name)
 
     def _collect_last_attrs(self, node, out):
         if node is None or isinstance(node, (str, int, float, bool)):
@@ -413,20 +459,25 @@ class Compiler:
                     expanded_body.append(stmt)
 
             # 模块里的泛型模板：名字同样按 import 规则扁平化
-            for gname, gtempl in mod_generics.items():
+            for gname, gtempls in mod_generics.items():
                 if import_stmt.names:
                     if gname not in from_imports:
                         continue
                     new_name = from_imports[gname]
-                    gtempl.type_whitelist = [from_imports.get(t, t)
-                                             for t in gtempl.type_whitelist]
                 else:
                     new_name = prefix + gname
-                    gtempl.type_whitelist = [
-                        prefix + t if t in own_class_names else t
-                        for t in gtempl.type_whitelist]
-                gtempl.name = new_name
-                self.generic_templates[new_name] = gtempl
+                for gtempl in (gtempls if isinstance(gtempls, list)
+                               else [gtempls]):
+                    if import_stmt.names:
+                        gtempl.type_whitelist = [from_imports.get(t, t)
+                                                 for t in gtempl.type_whitelist]
+                    else:
+                        gtempl.type_whitelist = [
+                            prefix + t if t in own_class_names else t
+                            for t in gtempl.type_whitelist]
+                    gtempl.name = new_name
+                    self.generic_templates.setdefault(
+                        new_name, []).append(gtempl)
 
             return expanded_body
 
@@ -441,9 +492,12 @@ class Compiler:
         program.body = new_body
 
         # 主文件里的泛型模板（Parser 已从 body 里摘出来）
-        for gname, gtempl in (getattr(program, 'generic_templates', {})
-                              or {}).items():
-            self.generic_templates[gname] = gtempl
+        for gname, gtempls in (getattr(program, 'generic_templates', {})
+                               or {}).items():
+            for gtempl in (gtempls if isinstance(gtempls, list)
+                           else [gtempls]):
+                self.generic_templates.setdefault(
+                    gname, []).append(gtempl)
 
         # ---------- 收集带 __asm__ 的类（@@ 编译期内联路由用） ----------
         # 必须先于 compile_block：类可能写在 @@ 之后，而路由只认类自身的
@@ -472,28 +526,38 @@ class Compiler:
             if isinstance(stmt, DecoratorStmt) and stmt.func is not None:
                 # 装饰器脱糖：def f ... end; f <- deco(f)
                 fn = stmt.func
-                self.func_names.add(fn.name)
-                self._mark_reassigned_func(fn.name)
-                ret_type = ('generator' if contains_yield(fn.body)
-                            else fn.return_type)
-                self.func_sigs.setdefault(fn.name, []).append((
-                    [p.get('type') for p in fn.params],
-                    ret_type,
-                ))
+                if fn.is_generic:
+                    # 装饰泛型：每个特化都会套一次装饰器
+                    self.generic_templates.setdefault(
+                        fn.name, []).append(fn)
+                    fn.is_decorated = True
+                    for t in fn.type_whitelist:
+                        self._mark_reassigned_func(f"{fn.name}__{t}")
+                else:
+                    self._record_concrete_func(fn)
+                    self._mark_reassigned_func(fn.name)
             elif isinstance(stmt, FuncDefStmt):
-                self.func_names.add(stmt.name)
-                # 含 yield 的函数调用返回 generator 实例
-                ret_type = ('generator' if contains_yield(stmt.body)
-                            else stmt.return_type)
-                self.func_sigs.setdefault(stmt.name, []).append((
-                    [p.get('type') for p in stmt.params],
-                    ret_type,
-                ))
+                if stmt.is_generic:
+                    self.generic_templates.setdefault(
+                        stmt.name, []).append(stmt)
+                else:
+                    self._record_concrete_func(stmt)
             elif isinstance(stmt, ClassDefStmt):
                 self.known_classes.add(stmt.name)
+                for s in stmt.body:
+                    if isinstance(s, FuncDefStmt) and s.is_generic:
+                        self._record_generic_method(stmt.name, s)
 
         # ---------- FALLTHROUGH 是程序级开关 ----------
         self._root().fallthrough = self._scan_fallthrough(program.body)
+
+        # ---------- public 泛型：预生成所有白名单特化供 DLL 导出 ----------
+        for gname in list(self.generic_templates):
+            for templ in list(self.generic_templates[gname]):
+                if templ.visibility == 'public':
+                    for concrete in templ.type_whitelist:
+                        self._specialize_generic(
+                            gname, templ, concrete, templ)
 
         # ---------- 生成 IR ----------
         self.last_expr_temp = None
@@ -511,6 +575,9 @@ class Compiler:
                     stmt.name,
                     [(p['name'], p.get('type')) for p in stmt.params],
                     stmt.return_type))
+        for exp in getattr(self._root(), 'public_generic_exports', []):
+            if exp not in exports:
+                exports.append(exp)
         if exports:
             self.emit('exports', exports)
         self.emit('halt')
@@ -843,7 +910,7 @@ class Compiler:
         """拿到（或首次生成）f 的特化函数名，返回 (特化函数名, 返回类型)。"""
         root = self._root()
         spec_name = f"{fname}__{concrete}"
-        key = (fname, concrete)
+        key = (id(templ), concrete)
         ret_type = concrete if templ.return_type == templ.type_param \
             else templ.return_type
         if key in root.specialized:
@@ -858,12 +925,20 @@ class Compiler:
         clone.name = spec_name
         clone.type_param = None
         clone.type_whitelist = []
+        if getattr(templ, 'is_decorated', False):
+            clone.is_decorated = True
         self._substitute_types(clone, templ.type_param, concrete)
         root.func_names.add(spec_name)
         root.func_sigs.setdefault(spec_name, []).append((
             [p.get('type') for p in clone.params],
             clone.return_type,
         ))
+        if clone.visibility == 'public':
+            export = (spec_name,
+                      [(p['name'], p.get('type')) for p in clone.params],
+                      clone.return_type)
+            if export not in root.public_generic_exports:
+                root.public_generic_exports.append(export)
         root.specialize_depth += 1
         try:
             root.compile_func_def(clone)
@@ -871,50 +946,153 @@ class Compiler:
             root.specialize_depth -= 1
         return spec_name, ret_type
 
-    def compile_generic_call(self, expr, fname):
+    def _generic_candidate_concrete(self, fname, templ, node,
+                                    arg_types, kwarg_types):
+        """试算一个泛型模板能否接受本次调用；不能则抛 CompileError。"""
+        params = templ.params
+        pnames = [p['name'] for p in params]
+        if len(arg_types) > len(params):
+            raise CompileError(
+                f"Too many arguments in call to generic function '{fname}': at most {len(params)}, "
+                f"but got {len(arg_types)}", node)
+        supplied = {}
+        for i, at in enumerate(arg_types):
+            supplied[i] = at
+        for key, at in kwarg_types.items():
+            if key not in pnames:
+                raise CompileError(
+                    f"Unknown keyword argument in call to generic function '{fname}': '{key}'", node)
+            idx = pnames.index(key)
+            if idx in supplied:
+                raise CompileError(
+                    f"Argument '{key}' given more than once in call to generic function '{fname}'",
+                    node)
+            supplied[idx] = at
+        for i, p in enumerate(params):
+            if i not in supplied and p.get('default') is None:
+                raise CompileError(
+                    f"Missing argument '{p['name']}' in call to generic function '{fname}'", node)
+        concrete = None
+        for i, at in supplied.items():
+            if params[i].get('type') != templ.type_param:
+                continue
+            concrete = self._merge_generic_type(templ, concrete, at, node)
+        if concrete is None:
+            raise CompileError(
+                f"Cannot infer a concrete type for {templ.type_param} in generic function '{fname}': "
+                f"at least one argument of type {templ.type_param} is required", node)
+        if concrete not in templ.type_whitelist:
+            raise CompileError(
+                f"Generic function '{fname}' does not support type '{concrete}'"
+                f" ({templ.type_param} allows: "
+                f"{', '.join(templ.type_whitelist)})", node)
+        return concrete
+
+    def _resolve_generic_overload(self, fname, templates, node,
+                                  arg_types, kwarg_types):
+        """在多个同名泛型模板里按实参类型选出唯一候选。"""
+        matches = []
+        errors = []
+        for templ in templates:
+            try:
+                concrete = self._generic_candidate_concrete(
+                    fname, templ, node, arg_types, kwarg_types)
+            except CompileError as e:
+                errors.append(e)
+                continue
+            matches.append((templ, concrete))
+        if len(matches) > 1:
+            desc = " and ".join(
+                f"{t.type_param}[{', '.join(t.type_whitelist)}]"
+                for t, _ in matches)
+            types_text = ", ".join(str(t) for t in arg_types)
+            raise CompileError(
+                f"Overload resolution is ambiguous for generic function '{fname}': "
+                f"argument types ({types_text}) match generic candidates {desc}",
+                node)
+        if not matches:
+            if errors:
+                raise errors[0]
+            raise CompileError(
+                f"No matching generic template for '{fname}'", node)
+        return matches[0]
+
+    def _concrete_overload_strict_match(self, meta, arg_types, kwarg_types):
+        """具体重载是否精确匹配实参类型（用于“具体优先于泛型”）。
+
+        数值之间不做隐式兼容：int 重载不接 float 实参，交给泛型。
+        """
+        ptypes = meta['param_types']
+        pnames = meta['param_names']
+        defaults = meta['param_defaults']
+        has_varargs = bool(meta.get('varargs'))
+        varidx = meta.get('varargs_index')
+        if has_varargs and varidx is None:
+            varidx = len(pnames)
+        supplied_types = {}
+        for i, at in enumerate(arg_types):
+            if has_varargs and varidx is not None and i >= varidx:
+                vt = meta.get('varargs_type')
+                if vt not in (None, 'any') and at != vt:
+                    return False
+                continue
+            if i >= len(pnames):
+                return False
+            supplied_types[pnames[i]] = at
+        for key, at in kwarg_types.items():
+            if key in supplied_types:
+                return False
+            if key in pnames:
+                supplied_types[key] = at
+            elif meta.get('kwargs'):
+                kt = meta.get('kwargs_type')
+                if kt not in (None, 'any') and at != kt:
+                    return False
+            else:
+                return False
+        for i, pname in enumerate(pnames):
+            if pname in supplied_types:
+                expected = ptypes[i]
+                actual = supplied_types[pname]
+                if expected not in (None, 'any'):
+                    if actual in (None, 'unknown', 'any') or actual != expected:
+                        return False
+            elif not defaults[i]:
+                return False
+        return True
+
+    def _concrete_call_takes_priority(self, expr, fname):
+        metas = self.concrete_overloads.get(fname)
+        if not metas:
+            return False
+        if any(isinstance(a, Starred) for a in expr.args):
+            return False
+        arg_types = [self._static_type(a) for a in expr.args]
+        kwarg_types = {k: self._static_type(v) for k, v in expr.kwargs}
+        return any(self._concrete_overload_strict_match(meta, arg_types, kwarg_types)
+                   for meta in metas)
+
+    def compile_generic_call(self, expr, fname, templates=None):
         """f(args...) 里 f 是泛型模板：按实参类型特化成普通函数再 call。"""
-        templ = self._generic_templates()[fname]
-        line, col = expr.line, expr.col
+        if templates is None:
+            templates = self._generic_templates().get(fname, [])
         if any(isinstance(a, Starred) for a in expr.args):
             raise CompileError(
                 f"Generic function '{fname}' does not support * / ** unpacking", expr)
         args = [self.compile_expr(a) for a in expr.args]
         kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
+        arg_types = [
+            self.get_type(src) or self._static_type(expr.args[i])
+            for i, src in enumerate(args)
+        ]
+        kwarg_types = {}
+        for k, src in kwargs.items():
+            kw_expr = next(v for kk, v in expr.kwargs if kk == k)
+            kwarg_types[k] = self.get_type(src) or self._static_type(kw_expr)
+        templ, concrete = self._resolve_generic_overload(
+            fname, templates, expr, arg_types, kwarg_types)
         params = templ.params
         pnames = [p['name'] for p in params]
-        if len(args) > len(params):
-            raise CompileError(
-                f"Too many arguments in call to generic function '{fname}': at most {len(params)}, "
-                f"but got {len(args)}", expr)
-        supplied = {}
-        for i, src in enumerate(args):
-            at = self.get_type(src) or self._static_type(expr.args[i])
-            supplied[i] = at
-        for key, src in kwargs.items():
-            if key not in pnames:
-                raise CompileError(
-                    f"Unknown keyword argument in call to generic function '{fname}': '{key}'", expr)
-            kw_expr = next(v for k, v in expr.kwargs if k == key)
-            supplied[pnames.index(key)] = \
-                self.get_type(src) or self._static_type(kw_expr)
-        for i, p in enumerate(params):
-            if i not in supplied and p.get('default') is None:
-                raise CompileError(
-                    f"Missing argument '{p['name']}' in call to generic function '{fname}'", expr)
-        concrete = None
-        for i, at in supplied.items():
-            if params[i].get('type') != templ.type_param:
-                continue
-            concrete = self._merge_generic_type(templ, concrete, at, expr)
-        if concrete is None:
-            raise CompileError(
-                f"Cannot infer a concrete type for {templ.type_param} in generic function '{fname}': "
-                f"at least one argument of type {templ.type_param} is required", expr)
-        if concrete not in templ.type_whitelist:
-            raise CompileError(
-                f"Generic function '{fname}' does not support type '{concrete}'"
-                f" ({templ.type_param} allows: "
-                f"{', '.join(templ.type_whitelist)})", expr)
         spec_name, ret_type = self._specialize_generic(
             fname, templ, concrete, expr)
         # 实参按特化后的参数类型做一次转换（T 已经变成具体类型）：
@@ -932,8 +1110,87 @@ class Compiler:
         kwargs = {k: (self._maybe_convert(src, spec_param_type(pnames.index(k)))
                       if spec_param_type(pnames.index(k)) else src)
                   for k, src in kwargs.items()}
+        func = self.compile_variable(spec_name)
+        t = self.new_temp(ret_type)
+        self.emit('call', t, func, args, kwargs)
+        return t
+
+    def _lookup_generic_method_templates(self, class_name, method_name,
+                                         seen=None):
+        root = self._root()
+        if seen is None:
+            seen = set()
+        if class_name in seen:
+            return None
+        seen.add(class_name)
+        methods = root.generic_methods.get(class_name, {})
+        if method_name in methods:
+            return methods[method_name]
+        bases, _ = root.class_info.get(class_name, ([], set()))
+        for base in bases:
+            found = self._lookup_generic_method_templates(
+                base, method_name, seen)
+            if found:
+                return found
+        return None
+
+    def _try_compile_generic_method_call(self, expr):
+        """c.m(args) 里 m 是类内泛型方法：特化成 c.m__int(args)。"""
+        attr = expr.func.attr
+        root = self._root()
+        if attr not in root.generic_method_by_name:
+            return None
+        rtype = self._static_type(expr.func.obj)
+        templates = None
+        if rtype:
+            templates = self._lookup_generic_method_templates(rtype, attr)
+        if not templates:
+            if rtype:
+                return None
+            classes = root.generic_method_by_name.get(attr, [])
+            templates = []
+            for cname in classes:
+                templates.extend(
+                    root.generic_methods.get(cname, {}).get(attr, []))
+            if not templates:
+                return None
+        if any(isinstance(a, Starred) for a in expr.args):
+            raise CompileError(
+                f"Generic method '{attr}' does not support * / ** unpacking", expr)
+        # 保持对象表达式先于实参求值
+        obj_t = self.compile_expr(expr.func.obj)
+        args = [self.compile_expr(a) for a in expr.args]
+        kwargs = {k: self.compile_expr(v) for k, v in expr.kwargs}
+        arg_types = [
+            self.get_type(src) or self._static_type(expr.args[i])
+            for i, src in enumerate(args)
+        ]
+        kwarg_types = {}
+        for k, src in kwargs.items():
+            kw_expr = next(v for kk, v in expr.kwargs if kk == k)
+            kwarg_types[k] = self.get_type(src) or self._static_type(kw_expr)
+        templ, concrete = self._resolve_generic_overload(
+            attr, templates, expr, arg_types, kwarg_types)
+        params = templ.params
+        pnames = [p['name'] for p in params]
+
+        def spec_param_type(i):
+            if i >= len(params):
+                return None
+            ptype = params[i].get('type')
+            return concrete if ptype == templ.type_param else ptype
+
+        args = [self._maybe_convert(src, spec_param_type(i))
+                if spec_param_type(i) else src
+                for i, src in enumerate(args)]
+        kwargs = {k: (self._maybe_convert(src, spec_param_type(pnames.index(k)))
+                      if spec_param_type(pnames.index(k)) else src)
+                  for k, src in kwargs.items()}
+        spec_attr = f"{attr}__{concrete}"
         func = self.new_temp(None)
-        self.emit('var', func, spec_name)
+        self.emit('get_attr', func, obj_t, spec_attr)
+        ret_type = concrete if templ.return_type == templ.type_param \
+            else templ.return_type
         t = self.new_temp(ret_type)
         self.emit('call', t, func, args, kwargs)
         return t
@@ -1341,42 +1598,61 @@ class Compiler:
         self.emit('func', stmt.name, sub.code, clean_params,
                   stmt.varargs, stmt.kwargs, ret_type, defaults)
 
+    def _apply_decorator_to_name(self, stmt, func_name):
+        target_expr = Variable(stmt.target, line=stmt.line, col=stmt.col)
+        if stmt.name:
+            target_expr = Attribute(target_expr, stmt.name,
+                                    line=stmt.line, col=stmt.col)
+        func_expr = Variable(func_name, line=stmt.line, col=stmt.col)
+        decorator_call = Call(target_expr, [func_expr], [],
+                              line=stmt.line, col=stmt.col)
+        assign = Assign(
+            Variable(func_name, line=stmt.line, col=stmt.col),
+            decorator_call,
+            line=stmt.line, col=stmt.col)
+        self.compile_expr(assign)
+
     def compile_decorator(self, stmt):
         """@something 脱糖为：先定义 def 函数，再 f <- something(f)。
 
         装饰器支持 @something 和 @something.name 两种写法。
+        泛型模板没有单一运行时函数：对每个白名单特化分别套装饰器。
         """
         func = stmt.func
         if func is None:
             raise CompileError("Malformed decorator statement", stmt)
-        if func.is_generic:
-            raise CompileError(
-                "Generic functions cannot be decorated", stmt)
         if self.int_mode:
             raise CompileError(
                 "Decorators are not supported in int_mode functions", stmt)
+        if func.is_generic:
+            func.is_decorated = True
+            if not any(t is func for t in
+                       self.generic_templates.get(func.name, [])):
+                self.generic_templates.setdefault(
+                    func.name, []).append(func)
+            for concrete in func.type_whitelist:
+                spec_name = f"{func.name}__{concrete}"
+                self._mark_reassigned_func(spec_name)
+                self._specialize_generic(
+                    func.name, func, concrete, stmt)
+                self._apply_decorator_to_name(stmt, spec_name)
+            return
         # 函数名之后会被重新绑定，AOT 调用必须走运行时函数值，
         # 不能走 func_<name> 的直接调用优化。
         self._mark_reassigned_func(func.name)
         # 装饰后的函数不做 int 特化：int_call 会绕过新的函数值。
         func.is_decorated = True
         self.compile_func_def(func)
-
-        target_expr = Variable(stmt.target, line=stmt.line, col=stmt.col)
-        if stmt.name:
-            target_expr = Attribute(target_expr, stmt.name,
-                                    line=stmt.line, col=stmt.col)
-        func_expr = Variable(func.name, line=stmt.line, col=stmt.col)
-        decorator_call = Call(target_expr, [func_expr], [],
-                              line=stmt.line, col=stmt.col)
-        assign = Assign(
-            Variable(func.name, line=stmt.line, col=stmt.col),
-            decorator_call,
-            line=stmt.line, col=stmt.col)
-        self.compile_expr(assign)
+        self._apply_decorator_to_name(stmt, func.name)
 
     def _is_int_func(self, stmt):
         if getattr(stmt, 'is_decorated', False):
+            return False
+        # 同名重载 / 泛型和具体重载共存时不能走 int 特化：
+        # func_<name>__int 这一条直接调用会绕过重载决议。
+        if len(self.concrete_overloads.get(stmt.name, [])) > 1:
+            return False
+        if stmt.name in self._generic_templates():
             return False
         if stmt.varargs or stmt.kwargs:
             return False
@@ -1459,12 +1735,31 @@ class Compiler:
 
     # ---------- 类 ----------
 
+    def _make_specialized_method(self, method_stmt, concrete):
+        """深拷贝泛型方法模板并把 T 替换成具体类型。"""
+        clone = copy.deepcopy(method_stmt)
+        clone.name = f"{method_stmt.name}__{concrete}"
+        clone.type_param = None
+        clone.type_whitelist = []
+        self._substitute_types(clone, method_stmt.type_param, concrete)
+        return clone
+
     def compile_class_def(self, stmt):
         self.known_classes.add(stmt.name)
         methods = {}
         # 类体里的变量声明 -> 实例初始属性
         class_defs = [s for s in stmt.body if isinstance(s, DefineStmt)]
+        # 泛型方法模板不直接发射，按白名单预生成 m__int / m__float 等方法
+        method_stmts = []
         for s in stmt.body:
+            if isinstance(s, FuncDefStmt) and s.is_generic:
+                self._record_generic_method(stmt.name, s)
+                for concrete in s.type_whitelist:
+                    method_stmts.append(
+                        self._make_specialized_method(s, concrete))
+            elif isinstance(s, FuncDefStmt):
+                method_stmts.append(s)
+        for s in method_stmts:
             if isinstance(s, FuncDefStmt):
                 is_gen = contains_yield(s.body)
                 method_params = [
@@ -2463,9 +2758,18 @@ class Compiler:
                 return t
 
             has_spread = any(isinstance(a, Starred) for a in expr.args)
-            # 泛型模板调用：先按实参类型特化成普通函数，再走普通 call
+            # 类内泛型方法调用：c.m(x) -> c.m__int(x)（编译期特化）
+            if isinstance(expr.func, Attribute) and not has_spread:
+                generic_method_result = \
+                    self._try_compile_generic_method_call(expr)
+                if generic_method_result is not None:
+                    return generic_method_result
+            # 泛型模板调用：先按实参类型特化成普通函数，再走普通 call。
+            # 有具体重载且精确匹配时，具体重载优先，泛型不参与。
             if isinstance(expr.func, Variable) \
-                    and expr.func.name in self._generic_templates():
+                    and expr.func.name in self._generic_templates() \
+                    and not self._concrete_call_takes_priority(
+                        expr, expr.func.name):
                 return self.compile_generic_call(expr, expr.func.name)
             # 基类内建异常的 __init__：Python 里 super().__init__(msg) 的写法。
             # ECL 没有 args 元组，就记到实例的隐藏属性 __exc_text__ 上，
@@ -2744,9 +3048,11 @@ class Compiler:
                     return sigs[0][1]
                 if name in self.known_classes:
                     return name
-                if name in self._generic_templates():
-                    ret = self._generic_templates()[name].return_type
-                    if ret and ret == self._generic_templates()[name].type_param:
+                templates = self._generic_templates().get(name)
+                if templates:
+                    templ = templates[0]
+                    ret = templ.return_type
+                    if ret and ret == templ.type_param:
                         return None
                     return ret
                 return self.BUILTIN_RET_TYPES.get(name)

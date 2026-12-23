@@ -297,9 +297,53 @@ print(max2(2.5, 1.5))    # 自动特化成 max2__float
   - 实参类型不在白名单 → 编译错误:
     「泛型函数 'max2' 不支持类型 'str'（T 允许: int, float）」
 
+* 重载规则
+  - 具体重载优先于泛型：同名普通函数里有精确匹配实参类型的签名时，
+    调用走具体重载；否则走泛型特化。
+    例：max2(int, int) 与 def T[int, float] max2(T a, T b) 共存时，
+        max2(3, 7) 走具体重载，max2(2.5, 1.5) / max2(4, 2.5) 走泛型。
+    注意这里的精确匹配不做数值隐式兼容：int 重载不会抢 float 实参。
+  - 同名泛型可以有多个模板，按白名单和实参类型决议：
+      def T[int, float] h(T a) -> T: ... end
+      def T[str, bool] h(T a) -> T: ... end
+    h(1) 选第一个，h("x") / h(true) 选第二个。
+  - 多个泛型候选都能接受同一次调用时，编译错误（重载决议歧义）：
+      Overload resolution is ambiguous for generic function 'amb':
+      argument types (int) match generic candidates T[int, float] and T[int, str]
+  - 白名单外的实参类型编译错误（消息是英文）：
+      Generic function 'onlyNum' does not support type 'str'
+      (T allows: int, float)
+  - 传入 any / unknown 类型推不出来的泛型实参编译错误：
+      Generic function 'noAny' does not accept the type 'any';
+      use a concrete type
+  - 同一个 T 的实参类型冲突编译错误：
+      Type mismatch ... (the same T must be the same concrete type)
+
+* 类内泛型方法
+class C:
+    def T[int, float] m(T a) -> T:
+        return a + 1
+    end
+end
+c <- C()
+print(c.m(1))       # 2
+print(c.m(1.5))     # 2.5
+  - 类里的泛型方法按白名单预生成 m__int / m__float 等特化方法。
+  - 调用点按实参类型在编译期改写为对应特化方法。
+  - 支持继承来的泛型方法（按基类链查找模板）。
+
+* 泛型 public 导出
+public def T[int, float] exp(T a) -> T:
+    return a * 10
+end
+  - 泛型可以加 public；导出的是每个白名单特化：
+    exp__int / exp__float（C ABI）。
+  - 所有特化的参数/返回值都必须能映射成 C ABI 类型。
+
 * 限制
-  - 泛型函数只能在顶层定义，不能写在类里/函数里。
-  - 不支持重载、*args/**kwargs、public 导出（DLL 导出）。
+  - 泛型函数可以定义在顶层，或作为类方法定义在类里；
+    不能嵌套在普通函数体里。
+  - 泛型自身不支持 *args / **kwargs。
   - 泛型函数体内部的类型检查放宽（T 具体类型未知），特化后会按具体类型
     重新编译一遍；所以真正的类型错误由编译期特化那一遍兜底。
   - 泛型之间可以互相调用（包括递归），特化层级超过 50 层报错。
@@ -418,7 +462,8 @@ end
 
 * 约束
   - 只能装饰函数（def）；不能装饰 class / struct / 变量。
-  - 泛型函数（def T[...] ...）暂不支持装饰。
+  - 泛型函数可以装饰：每个白名单特化（如 g__int / g__float）
+    在定义处分别套一次装饰器。
   - 被装饰的函数不做 int 特化，避免绕过装饰后的函数值。
   - 类方法上的 @ 装饰暂未支持。
 

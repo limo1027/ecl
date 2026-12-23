@@ -102,10 +102,9 @@ class Parser:
                 if isinstance(stmt, FuncDefStmt) and stmt.is_generic:
                     # 泛型模板单独存放：普通函数列表里看不到它，
                     # 编译期按实参类型特化成 f__int 之类的普通函数。
-                    if stmt.name in self.generic_templates:
-                        self.error(
-                            f"Duplicate declaration of generic template '{stmt.name}'", stmt)
-                    self.generic_templates[stmt.name] = stmt
+                    # 同名泛型可以有多个（按白名单/重载决议）。
+                    self.generic_templates.setdefault(
+                        stmt.name, []).append(stmt)
                 else:
                     stmts.append(stmt)
             # 跳过语句后的分号（一个或多个）

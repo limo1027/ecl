@@ -7,10 +7,10 @@ root of this repository.
 This repository also includes the following third-party tools, each
 governed by its own license:
 
-- tools/uasm/: UASM
+- uasm64.exe: UASM
   License: Sybase Open Watcom Public License 1.0
-  Full license text: tools/uasm/LICENSE
+  Full license text: licenses/uasm/LICENSE
 
-- tools/lld-link/: lld-link
+- lld-link.exe: lld-link
   License: University of Illinois/NCSA Open Source License
-  Full license text: tools/lld-link/LICENSE.TXT
+  Full license text: licenses/lld-link/LICENSE.TXT

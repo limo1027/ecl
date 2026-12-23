@@ -175,10 +175,14 @@ class Checker:
         # 3) 预注册顶层函数/类，允许前向引用
         for stmt in program.body:
             if isinstance(stmt, DecoratorStmt) and stmt.func is not None:
+                if stmt.func.is_generic:
+                    continue
                 self._register_signature(stmt.func)
                 if stmt.func.visibility == 'public':
                     self._check_export(stmt.func)
             elif isinstance(stmt, FuncDefStmt):
+                if stmt.is_generic:
+                    continue
                 self._register_signature(stmt)
                 if stmt.visibility == 'public':
                     self._check_export(stmt)
@@ -189,12 +193,20 @@ class Checker:
             if isinstance(stmt, DllImportStmt):
                 self._register_dll_import(stmt)
         # 4.5) 泛型模板（放最后：白名单可能引用任意位置声明的类/struct）
-        for gname, gtempl in (getattr(program, 'generic_templates', {})
-                              or {}).items():
-            self._register_generic(gname, gtempl)
+        for gname, gtempls in (getattr(program, 'generic_templates', {})
+                               or {}).items():
+            for gtempl in (gtempls if isinstance(gtempls, list)
+                           else [gtempls]):
+                self._register_generic(gname, gtempl)
+        # 装饰泛型（@deco def T[...] f ...）不在 Program.generic_templates 里
+        for stmt in program.body:
+            if isinstance(stmt, DecoratorStmt) and stmt.func is not None \
+                    and stmt.func.is_generic:
+                self._register_generic(stmt.func.name, stmt.func)
         # 4.6) 泛型模板的函数体：占位符 T 按通配符处理，特化后再严格检查
-        for gtempl in self.generic_templates.values():
-            self._check_generic_body(gtempl)
+        for gtempls in self.generic_templates.values():
+            for gtempl in gtempls:
+                self._check_generic_body(gtempl)
         # 导出函数必须唯一（C ABI 没有重载；private 同名重载也不行）
         for name in self.exports:
             if len(self.function_signatures.get(name, [])) > 1:
@@ -328,7 +340,10 @@ class Checker:
                 else:
                     new_name = prefix + orig
                 s.func.name = new_name
-                self._register_signature(s.func)
+                if s.func.is_generic:
+                    self._register_generic(new_name, s.func)
+                else:
+                    self._register_signature(s.func)
             elif isinstance(s, FuncDefStmt):
                 orig = s.name
                 if stmt.names:
@@ -338,7 +353,10 @@ class Checker:
                 else:
                     new_name = prefix + orig
                 s.name = new_name
-                self._register_signature(s)
+                if s.is_generic:
+                    self._register_generic(new_name, s)
+                else:
+                    self._register_signature(s)
             elif isinstance(s, ClassDefStmt):
                 orig = s.name
                 if stmt.names:
@@ -353,21 +371,25 @@ class Checker:
                 self._register_class_info(s, new_name, bases)
 
         # 模块里的泛型模板：名字同样按 import 规则扁平化
-        for gname, gtempl in (getattr(mod_program, 'generic_templates', {})
-                              or {}).items():
+        for gname, gtempls in (getattr(mod_program, 'generic_templates', {})
+                               or {}).items():
             if stmt.names:
                 if gname not in from_names:
                     continue
                 new_name = from_names[gname]
-                gtempl.type_whitelist = [from_names.get(t, t)
-                                         for t in gtempl.type_whitelist]
             else:
                 new_name = prefix + gname
-                gtempl.type_whitelist = [
-                    prefix + t if t in module_classes else t
-                    for t in gtempl.type_whitelist]
-            gtempl.name = new_name
-            self._register_generic(new_name, gtempl)
+            for gtempl in (gtempls if isinstance(gtempls, list)
+                           else [gtempls]):
+                if stmt.names:
+                    gtempl.type_whitelist = [from_names.get(t, t)
+                                             for t in gtempl.type_whitelist]
+                else:
+                    gtempl.type_whitelist = [
+                        prefix + t if t in module_classes else t
+                        for t in gtempl.type_whitelist]
+                gtempl.name = new_name
+                self._register_generic(new_name, gtempl)
 
     def _collect_labels(self, stmts):
         for s in stmts:
@@ -678,15 +700,9 @@ class Checker:
         line, col = templ.line, templ.col
         if not templ.is_generic:
             raise CheckError(f"'{name}' is not a generic template", line=line, col=col)
-        if name in self.generic_templates:
-            raise CheckError(f"Duplicate declaration of generic template '{name}'", line=line, col=col)
         if name in BUILTIN_NAMES:
             raise CheckError(
                 f"Generic template '{name}' conflicts with a built-in name", line=line, col=col)
-        if name in self.function_signatures:
-            raise CheckError(
-                f"Generic template '{name}' has the same name as a regular function (generics do not support overloading)",
-                line=line, col=col)
         if name in self.dll_functions:
             raise CheckError(
                 f"Generic template '{name}' has the same name as a dll_import function",
@@ -698,10 +714,6 @@ class Checker:
             raise CheckError(
                 f"Generic function '{name}' does not support *args / **kwargs",
                 line=line, col=col)
-        if templ.visibility:
-            raise CheckError(
-                f"Generic function '{name}' cannot be used for DLL export (public)",
-                line=line, col=col)
         for t in templ.type_whitelist:
             if t == templ.type_param:
                 raise CheckError(
@@ -711,10 +723,28 @@ class Checker:
                 raise CheckError(
                     f"Generic function '{name}' whitelist references undefined type '{t}'",
                     line=line, col=col)
-        self.generic_templates[name] = templ
+        if templ.visibility == 'public':
+            for concrete in templ.type_whitelist:
+                for p in templ.params:
+                    ptype = concrete if p.get('type') == templ.type_param \
+                        else p.get('type')
+                    if ptype not in C_ABI_TYPES:
+                        raise CheckError(
+                            f"Exported generic function '{name}' specialization "
+                            f"'{concrete}' parameter '{p['name']}' must have a "
+                            f"C ABI type", line=line, col=col)
+                rtype = concrete if templ.return_type == templ.type_param \
+                    else templ.return_type
+                if rtype not in C_ABI_TYPES:
+                    raise CheckError(
+                        f"Exported generic function '{name}' specialization "
+                        f"'{concrete}' must have a C ABI return type",
+                        line=line, col=col)
+        # 同名泛型模板可以共存：按白名单/重载决议
+        self.generic_templates.setdefault(name, []).append(templ)
 
-    def _check_generic_call(self, expr, templ):
-        """检查 f(...) 里 f 是泛型模板的调用，返回特化后的返回类型。"""
+    def _check_generic_candidate(self, expr, templ, arg_types, kwarg_types):
+        """检查单个泛型模板能否接受本次调用，返回特化后的返回类型。"""
         tparam = templ.type_param
         line, col = expr.line, expr.col
         if any(isinstance(a, Starred) for a in expr.args):
@@ -723,15 +753,15 @@ class Checker:
                 line=line, col=col)
         params = templ.params
         pnames = [p['name'] for p in params]
-        if len(expr.args) > len(params):
+        if len(arg_types) > len(params):
             raise CheckError(
                 f"Too many arguments in call to generic function '{templ.name}': at most {len(params)}, "
-                f"but got {len(expr.args)}", line=line, col=col)
+                f"but got {len(arg_types)}", line=line, col=col)
 
         supplied = {}
-        for i, a in enumerate(expr.args):
-            supplied[i] = self.check_expr(a)
-        for key, val in expr.kwargs:
+        for i, at in enumerate(arg_types):
+            supplied[i] = at
+        for key, at in kwarg_types.items():
             if key not in pnames:
                 raise CheckError(
                     f"Unknown keyword argument in call to generic function '{templ.name}': '{key}'",
@@ -741,7 +771,7 @@ class Checker:
                 raise CheckError(
                     f"Argument '{key}' given more than once in call to generic function '{templ.name}'",
                     line=line, col=col)
-            supplied[idx] = self.check_expr(val)
+            supplied[idx] = at
 
         for i, p in enumerate(params):
             if i not in supplied and p.get('default') is None:
@@ -779,6 +809,40 @@ class Checker:
                 line=line, col=col)
         return concrete if templ.return_type == tparam else templ.return_type
 
+    def _check_generic_overload_call(self, expr, fname, templates,
+                                     arg_types, kwarg_types):
+        line, col = expr.line, expr.col
+        if any(isinstance(a, Starred) for a in expr.args):
+            raise CheckError(
+                f"Generic function '{fname}' does not support * / ** unpacking",
+                line=line, col=col)
+        matches = []
+        errors = []
+        for templ in templates:
+            try:
+                ret = self._check_generic_candidate(
+                    expr, templ, arg_types, kwarg_types)
+            except CheckError as e:
+                errors.append(e)
+                continue
+            matches.append((templ, ret))
+        if len(matches) > 1:
+            desc = " and ".join(
+                f"{t.type_param}[{', '.join(t.type_whitelist)}]"
+                for t, _ in matches)
+            types_text = ", ".join(str(t) for t in arg_types)
+            raise CheckError(
+                f"Overload resolution is ambiguous for generic function '{fname}': "
+                f"argument types ({types_text}) match generic candidates {desc}",
+                line=line, col=col)
+        if not matches:
+            if errors:
+                raise errors[0]
+            raise CheckError(
+                f"No matching generic template for '{fname}'",
+                line=line, col=col)
+        return matches[0][1]
+
     def _merge_generic_type(self, templ, current, actual, index):
         """把一个实参类型并进 T 的具体类型；不接受 any / 不同类型混用。"""
         line = getattr(templ, 'line', 0)
@@ -799,7 +863,7 @@ class Checker:
             f"{current} vs {actual} (the same {templ.type_param} must be the same concrete type)",
             line=line, col=col)
 
-    def _check_generic_body(self, templ):
+    def _check_generic_body(self, templ, is_method=False, base_names=()):
         """检查泛型模板的函数体（占位符 T 当通配符）。"""
         if contains_yield(templ.body):
             raise CheckError(
@@ -813,15 +877,25 @@ class Checker:
                 if p.get('default') is not None:
                     self.check_expr(p['default'])
             self.push_scope()
+            if is_method:
+                self.declare('self', 'any', node=templ)
+                for base in base_names:
+                    if self.lookup(base) is None:
+                        self.declare(base, 'any', node=templ)
             for p in templ.params:
                 self.declare(p['name'], p.get('type'),
                              annotated=bool(p.get('type')), node=templ)
             old_return = self.current_return_type
             self.current_return_type = templ.return_type
             self.in_function += 1
+            old_class_body = self.class_body_depth
+            if is_method:
+                self.class_body_depth = 0
             try:
                 self._check_function_block(templ.body)
             finally:
+                if is_method:
+                    self.class_body_depth = old_class_body
                 self.in_function -= 1
                 self.current_return_type = old_return
                 self.pop_scope()
@@ -879,11 +953,15 @@ class Checker:
             raise CheckError(
                 "Malformed decorator statement",
                 line=stmt.line, col=stmt.col)
-        self.check_function_def(stmt.func)
         target_expr = Variable(stmt.target, line=stmt.line, col=stmt.col)
         if stmt.name:
             target_expr = Attribute(target_expr, stmt.name,
                                     line=stmt.line, col=stmt.col)
+        if stmt.func.is_generic:
+            # 泛型模板没有单一运行时函数值；函数体已在模板预检查里查过
+            self.check_expr(target_expr)
+            return
+        self.check_function_def(stmt.func)
         func_expr = Variable(stmt.func.name, line=stmt.line, col=stmt.col)
         self.check_expr(Call(target_expr, [func_expr], [],
                              line=stmt.line, col=stmt.col))
@@ -930,9 +1008,23 @@ class Checker:
 
     def check_method_def(self, method_stmt, base_names=()):
         if method_stmt.is_generic:
-            raise CheckError(
-                "Generic functions can only be defined at top level (not inside a class)",
-                line=method_stmt.line, col=method_stmt.col)
+            if method_stmt.varargs or method_stmt.kwargs:
+                raise CheckError(
+                    f"Generic method '{method_stmt.name}' does not support *args / **kwargs",
+                    line=method_stmt.line, col=method_stmt.col)
+            for t in method_stmt.type_whitelist:
+                if t == method_stmt.type_param:
+                    raise CheckError(
+                        f"Generic whitelist cannot reference the placeholder '{t}'",
+                        line=method_stmt.line, col=method_stmt.col)
+                if t not in BUILTIN_TYPES and t not in self.known_classes \
+                        and t not in self.known_structs:
+                    raise CheckError(
+                        f"Generic method '{method_stmt.name}' whitelist references undefined type '{t}'",
+                        line=method_stmt.line, col=method_stmt.col)
+            self._check_generic_body(method_stmt, is_method=True,
+                                     base_names=base_names)
+            return
         self._register_signature(method_stmt)
         is_gen = contains_yield(method_stmt.body)
         if is_gen and method_stmt.return_type not in (None, 'generator'):
@@ -1373,10 +1465,56 @@ class Checker:
             self.check_expr(v)
         return 'any'
 
+    def _concrete_sig_strict_match(self, sig, arg_types, kwarg_types,
+                                   spread_pos, spread_kw):
+        """具体重载是否精确匹配实参类型（用于“具体优先于泛型”）。"""
+        if spread_pos or spread_kw:
+            return False
+        ptypes = sig['param_types']
+        pnames = sig['param_names']
+        defaults = sig.get('param_defaults') or [False] * len(pnames)
+        has_varargs = bool(sig.get('has_varargs'))
+        varidx = sig.get('varargs_index')
+        if has_varargs and varidx is None:
+            varidx = len(pnames)
+        supplied = {}
+        for i, at in enumerate(arg_types):
+            if has_varargs and varidx is not None and i >= varidx:
+                vt = sig.get('varargs_type')
+                if vt not in (None, 'any') and at != vt:
+                    return False
+                continue
+            if i >= len(pnames):
+                return False
+            supplied[pnames[i]] = at
+        for key, at in kwarg_types.items():
+            if key in supplied:
+                return False
+            if key in pnames:
+                supplied[key] = at
+            elif sig.get('has_kwargs'):
+                kt = sig.get('kwargs_type')
+                if kt not in (None, 'any') and at != kt:
+                    return False
+            else:
+                return False
+        for i, pname in enumerate(pnames):
+            if pname in supplied:
+                expected = ptypes[i]
+                actual = supplied[pname]
+                if expected not in (None, 'any'):
+                    if actual in (None, 'unknown', 'any') or actual != expected:
+                        return False
+            elif not defaults[i]:
+                return False
+        return True
+
     def _check_call(self, expr):
         # 实参类型
         spread_pos = False
         spread_kw = False
+        pos_arg_types = []
+        kwarg_types = {}
         for a in expr.args:
             if isinstance(a, Starred):
                 t = self.check_expr(a.value)
@@ -1393,9 +1531,9 @@ class Checker:
                             f"* unpacking requires list/tuple, got {t}",
                             line=a.line, col=a.col)
             else:
-                self.check_expr(a)
-        for _, v in expr.kwargs:
-            self.check_expr(v)
+                pos_arg_types.append(self.check_expr(a))
+        for key, v in expr.kwargs:
+            kwarg_types[key] = self.check_expr(v)
 
         if not isinstance(expr.func, Variable):
             self.check_expr(expr.func)
@@ -1432,9 +1570,17 @@ class Checker:
                     line=expr.line, col=expr.col)
             return None
 
-        gtempl = self.generic_templates.get(fname)
-        if gtempl is not None:
-            return self._check_generic_call(expr, gtempl)
+        gtemplates = self.generic_templates.get(fname)
+        if gtemplates:
+            csigs = self.function_signatures.get(fname)
+            concrete_priority = bool(csigs) and any(
+                self._concrete_sig_strict_match(
+                    sig, pos_arg_types, kwarg_types,
+                    spread_pos, spread_kw)
+                for sig in csigs)
+            if not concrete_priority:
+                return self._check_generic_overload_call(
+                    expr, fname, gtemplates, pos_arg_types, kwarg_types)
 
         dll_decl = self.dll_functions.get(fname)
         if dll_decl is not None:

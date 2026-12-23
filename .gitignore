@@ -11,6 +11,7 @@ __pycache__/
 *.def
 *.dll
 *.lib
+!kernel32.lib
 tests/.tmp/
 test/temp/
 self_hosting/temp/

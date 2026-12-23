@@ -569,7 +569,8 @@ class DecoratorStmt(Stmt):
 @dataclass
 class Program:
     body: List[Stmt]
-    # 泛型模板：name -> FuncDefStmt（不进 body，编译期按实参类型特化）
+    # 泛型模板：name -> [FuncDefStmt, ...]（不进 body，编译期按实参类型特化；
+    # 同名泛型按白名单/重载决议，可以有多个模板）
     generic_templates: dict = field(default_factory=dict)
 
 

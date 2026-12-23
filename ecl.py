@@ -449,142 +449,43 @@ def run_repl(args):
 # AOT 编译
 # ============================================================
 
-def find_msvc_bin():
-    """通过 vswhere 找到 MSVC x64 工具目录；找不到返回 None。"""
-    pf86 = os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')
-    vswhere = pathlib.Path(pf86) / 'Microsoft Visual Studio' / 'Installer' \
-        / 'vswhere.exe'
-    if vswhere.exists():
-        try:
-            out = subprocess.run(
-                [str(vswhere), '-products', '*', '-requires',
-                 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-                 '-property', 'installationPath'],
-                capture_output=True, text=True, check=False).stdout.strip()
-        except OSError:
-            out = ''
-        if out:
-            msvc_root = pathlib.Path(
-                out.splitlines()[0]) / 'VC' / 'Tools' / 'MSVC'
-            if msvc_root.exists():
-                versions = sorted(msvc_root.iterdir(),
-                                  key=lambda p: p.name, reverse=True)
-                for version in versions:
-                    bin_dir = version / 'bin' / 'Hostx64' / 'x64'
-                    if (bin_dir / 'ml64.exe').exists() \
-                            or (bin_dir / 'cl.exe').exists():
-                        return bin_dir
-    # 退化：PATH 里找
-    for tool in ('ml64.exe', 'cl.exe', 'link.exe'):
-        if subprocess.run(['where', tool], capture_output=True).returncode == 0:
-            import shutil
-            found = shutil.which(tool)
-            if found:
-                return pathlib.Path(found).parent
-    return None
-
-
-def _msvc_env(msvc_bin):
-    """构造 cl/ml64/link 需要的 INCLUDE/LIB 环境。"""
-    env = dict(os.environ)
-    msvc_bin = pathlib.Path(msvc_bin)
-    # .../VC/Tools/MSVC/<ver>/bin/Hostx64/x64
-    if len(msvc_bin.parents) < 3:
-        return env
-    msvc_ver = msvc_bin.parents[2]
-    includes = [msvc_ver / 'include']
-    libs = [msvc_ver / 'lib' / 'x64']
-
-    sdk_root = pathlib.Path(
-        os.environ.get('WindowsSdkDir', r'C:\Program Files (x86)\Windows Kits\10'))
-    sdk_include = sdk_root / 'Include'
-    sdk_lib = sdk_root / 'Lib'
-    if sdk_include.exists():
-        versions = sorted((p for p in sdk_include.iterdir() if p.is_dir()),
-                          key=lambda p: p.name, reverse=True)
-        if versions:
-            v = versions[0]
-            includes += [sdk_include / v.name / 'ucrt',
-                         sdk_include / v.name / 'shared',
-                         sdk_include / v.name / 'um']
-            libs += [sdk_lib / v.name / 'ucrt' / 'x64',
-                     sdk_lib / v.name / 'um' / 'x64']
-    env['INCLUDE'] = os.pathsep.join(str(p) for p in includes if p.exists())
-    env['LIB'] = os.pathsep.join(str(p) for p in libs if p.exists())
-    env['PATH'] = str(msvc_bin) + os.pathsep + env.get('PATH', '')
-    return env
-
-
 def find_compiler():
-    """优先使用项目目录的 clang-cl.exe，其次 MSVC cl.exe。"""
+    """项目目录自带的 clang-cl.exe。"""
     if LOCAL_COMPILER.exists():
         return LOCAL_COMPILER
-    msvc_bin = find_msvc_bin()
-    if msvc_bin is not None:
-        candidate = pathlib.Path(msvc_bin) / 'cl.exe'
-        if candidate.exists():
-            return candidate
     return None
 
 
 def find_assembler():
-    """优先使用项目目录的 uasm64.exe，其次 MSVC ml64.exe。"""
+    """项目目录自带的 uasm64.exe。"""
     if LOCAL_ASSEMBLER.exists():
         return LOCAL_ASSEMBLER
-    msvc_bin = find_msvc_bin()
-    if msvc_bin is not None:
-        candidate = pathlib.Path(msvc_bin) / 'ml64.exe'
-        if candidate.exists():
-            return candidate
     return None
 
 
 def find_linker():
-    """优先使用项目目录的 lld-link.exe，其次 MSVC link.exe。"""
+    """项目目录自带的 lld-link.exe。"""
     if LOCAL_LINKER.exists():
         return LOCAL_LINKER
-    msvc_bin = find_msvc_bin()
-    if msvc_bin is not None:
-        candidate = pathlib.Path(msvc_bin) / 'link.exe'
-        if candidate.exists():
-            return candidate
     return None
 
 
 def find_sdk_lib_dirs():
-    """找不到 MSVC 时，直接用 ./sdk_lib 的 Machine 库目录。"""
+    """项目自带的库目录：./sdk_lib/<arch>（含 kernel32.lib）。"""
     arch = detect_arch()
-    sdk_root = pathlib.Path(__file__).resolve().parent / "sdk_lib"
-    sdk_lib = sdk_root / 'Lib'
-    dirs = []
-    if sdk_lib.exists():
-        versions = sorted(
-            (p for p in sdk_lib.iterdir() if p.is_dir()),
-            key=lambda p: p.name,
-            reverse=True,
-        )
-        for version in versions:
-            for sub in (version / 'um' / arch,
-                        version / 'ucrt' / arch):
-                if sub.exists() and sub not in dirs:
-                    dirs.append(sub)
-    return dirs
+    sdk_dir = ROOT_DIR / 'sdk_lib' / arch
+    lib_file = sdk_dir / 'kernel32.lib'
+    if lib_file.exists():
+        return [sdk_dir]
+    return []
 
 
-def _link_lib_dirs(msvc_bin):
-    """lld-link 需要的 /LIBPATH 列表。"""
-    dirs = []
-    if msvc_bin is not None:
-        env = _msvc_env(msvc_bin)
-        for item in env.get('LIB', '').split(os.pathsep):
-            if item:
-                p = pathlib.Path(item)
-                if p.exists() and p not in dirs:
-                    dirs.append(p)
-    for p in find_sdk_lib_dirs():
-        if p not in dirs:
-            dirs.append(p)
-    return dirs
+def tool_env():
+    """构造子进程环境，剔除 MSVC 的 INCLUDE/LIB/LIBPATH。"""
+    env = dict(os.environ)
+    for name in ('INCLUDE', 'LIB', 'LIBPATH'):
+        env.pop(name, None)
+    return env
 
 
 def _assemble_command(assembler, asm_file, obj_file):
@@ -655,21 +556,17 @@ def compile_aot(content, source_path, args, remove_output=None):
                     f"Warning: could not remove {cpath}: {e}", file=sys.stderr)
         return
     # ---------- 组装 + 链接 ----------
-    # 优先使用项目目录的 uasm64.exe / lld-link.exe，而不是 MSVC 的 ml64/link。
+    # 全部使用项目自带的工具链（uasm64 / clang-cl / lld-link），不依赖 MSVC。
     assembler = find_assembler()
     linker = find_linker()
     if assembler is None:
-        print("Assembler not found: provide uasm64.exe or install MSVC (ml64.exe)",
-              file=sys.stderr)
+        print(f"Assembler not found: {LOCAL_ASSEMBLER}", file=sys.stderr)
         sys.exit(1)
     if linker is None:
-        print("Linker not found: provide lld-link.exe or install MSVC (link.exe)",
-              file=sys.stderr)
+        print(f"Linker not found: {LOCAL_LINKER}", file=sys.stderr)
         sys.exit(1)
 
-    msvc_bin = args.msvc_bin or find_msvc_bin()
-    msvc_bin = pathlib.Path(msvc_bin) if msvc_bin is not None else None
-    env = _msvc_env(msvc_bin) if msvc_bin is not None else dict(os.environ)
+    env = tool_env()
     compiler = find_compiler()
     obj_file = asm_file.with_suffix('.obj')
 
@@ -694,7 +591,7 @@ def compile_aot(content, source_path, args, remove_output=None):
             _assemble_command(assembler, setjmp_asm, setjmp_obj),
             check=True, env=env)
 
-    # 3. 编译 runtime.c（需要 cl.exe；没有 cl 时使用已有的 runtime.obj）
+    # 3. 编译 runtime.c（使用项目自带的 clang-cl.exe；没有时使用已有的 runtime.obj）
     #    debug / release 用两个不同的 .obj：release 版编译时加 -DECL_RELEASE，
     #    runtime.c 里记录/打印行列号的代码根本不会编进去。
     runtime_c = ROOT_DIR / 'runtime.c'
@@ -711,7 +608,7 @@ def compile_aot(content, source_path, args, remove_output=None):
     if need_rebuild and compiler is None and not runtime_obj.exists() \
             and other_runtime_obj.exists():
         # 没有编译器：借另一种构建的 .obj（功能相同，只是体积略大一点）
-        print(f"Warning: clang-cl.exe / cl.exe not found, using "
+        print(f"Warning: {LOCAL_COMPILER.name} not found, using "
               f"{other_runtime_obj.name} instead of {runtime_obj.name}",
               file=sys.stderr)
         runtime_obj = other_runtime_obj
@@ -720,25 +617,20 @@ def compile_aot(content, source_path, args, remove_output=None):
         if compiler is not None:
             mode_flags = ['/DECL_RELEASE'] if release else []
             # runtime.c 自带 memcpy/memset，必须无 CRT 编译（/Zl）
-            if compiler.name.lower().startswith('clang-cl'):
-                # clang /O1 会对本运行时的 union/指针别名做过度优化，
-                # 导致关键字参数、默认参数等路径出错；用 /Od 保证语义正确。
-                # -fno-builtin 防止把 my_strlen 优化成未定义的 strlen。
-                cmd = [str(compiler), '/c', '/Od', '/GS-', '/Gy', '/nologo',
-                       '/Zl', '/utf-8', '-fno-builtin', *mode_flags,
-                       str(runtime_c), f'/Fo{runtime_obj}']
-            else:
-                cmd = [str(compiler), '/c', '/O1', '/GS-', '/Gy', '/RTC-',
-                       '/nologo', '/Zl', '/utf-8', *mode_flags,
-                       str(runtime_c), f'/Fo{runtime_obj}']
+            # clang /O1 会对本运行时的 union/指针别名做过度优化，
+            # 导致关键字参数、默认参数等路径出错；用 /Od 保证语义正确。
+            # -fno-builtin 防止把 my_strlen 优化成未定义的 strlen。
+            cmd = [str(compiler), '/c', '/Od', '/GS-', '/Gy', '/nologo',
+                   '/Zl', '/utf-8', '-fno-builtin', *mode_flags,
+                   str(runtime_c), f'/Fo{runtime_obj}']
             subprocess.run(cmd, check=True, env=env)
         elif runtime_obj.exists():
-            print(f"Warning: clang-cl.exe / cl.exe not found, using existing "
+            print(f"Warning: {LOCAL_COMPILER.name} not found, using existing "
                   f"{runtime_obj.name} (runtime.c will not be recompiled)",
                   file=sys.stderr)
         else:
-            print(f"clang-cl.exe / cl.exe not found and {runtime_obj.name} is missing; "
-                  "provide a compiler or specify the MSVC tools directory with --msvc-bin",
+            print(f"{LOCAL_COMPILER.name} not found and {runtime_obj.name} is missing; "
+                  f"provide {LOCAL_COMPILER}",
                   file=sys.stderr)
             sys.exit(1)
 
@@ -767,11 +659,16 @@ def compile_aot(content, source_path, args, remove_output=None):
             lines.append(f'    {export_name}={wrapper}')
         def_file.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
+    lib_dirs = find_sdk_lib_dirs()
+    if not lib_dirs:
+        missing = ROOT_DIR / 'sdk_lib' / detect_arch() / 'kernel32.lib'
+        print(f"Kernel32 library not found: {missing}", file=sys.stderr)
+        sys.exit(1)
     link_args = _link_command(
         linker,
         [obj_file, runtime_obj, setjmp_obj],
         out_file, args.target, def_file,
-        _link_lib_dirs(msvc_bin),
+        lib_dirs,
     )
     subprocess.run(link_args, check=True, env=env)
     kind = 'DLL' if args.target == 'dll' else 'executable'
@@ -846,10 +743,6 @@ def build_parser():
                                 ' / dll (generate .dll)')
     p_compile.add_argument('-o', '--output', type=pathlib.Path,
                            help='Output file (.asm / .exe)')
-    p_compile.add_argument('--msvc-bin', type=pathlib.Path,
-                           default=None,
-                           help='MSVC toolchain directory (ml64.exe / cl.exe / link.exe), '
-                                'auto-detected by default')
     p_compile.add_argument('--no-asm', action='store_true',
                            help='Disable compile-time __asm__ functions')
     p_compile.add_argument('--no-crt', action='store_true',
